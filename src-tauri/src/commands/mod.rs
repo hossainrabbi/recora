@@ -1,0 +1,530 @@
+use crate::audio::{enumerate_audio_devices, probe_audio_levels, AudioDeviceInfo, AudioLevels};
+use crate::capture::{
+    capture_source_preview, enumerate_monitors, enumerate_windows,
+    set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
+};
+use crate::encoding::{
+    get_encoder_capabilities, run_export_job, EncoderCapabilities, ExportProgressEvent,
+    ExportRequest,
+};
+use crate::recording::{RecordingCoordinator, RecordingStatus, StartRecordingConfig};
+use crate::storage::{
+    get_available_disk_space, AppSettings, RecordingItem, StorageManager,
+};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+pub struct AppState {
+    pub storage: StorageManager,
+    pub coordinator: RecordingCoordinator,
+    pub export_cancel_flag: Arc<AtomicBool>,
+    pub export_running: Arc<AtomicBool>,
+    pub selected_region: Mutex<Option<RegionRect>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let storage = StorageManager::new();
+        let settings = storage.load_settings();
+        if settings.auto_clean_temp_files {
+            let _ = storage.clean_temp_files();
+        }
+        Self {
+            storage,
+            coordinator: RecordingCoordinator::new(),
+            export_cancel_flag: Arc::new(AtomicBool::new(false)),
+            export_running: Arc::new(AtomicBool::new(false)),
+            selected_region: Mutex::new(Some(RegionRect {
+                x: 100,
+                y: 100,
+                width: 1280,
+                height: 720,
+                monitor_id: None,
+            })),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PerformanceMetrics {
+    pub memory_usage_mb: f64,
+    pub free_disk_gb: f64,
+    pub is_recording: bool,
+    pub is_exporting: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemOverview {
+    pub monitors: Vec<MonitorInfo>,
+    pub windows: Vec<CapturableWindow>,
+    pub audio_devices: Vec<AudioDeviceInfo>,
+    pub encoder_capabilities: EncoderCapabilities,
+    pub settings: AppSettings,
+    pub recordings: Vec<RecordingItem>,
+    pub performance: PerformanceMetrics,
+}
+
+pub fn measure_process_memory_mb() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+
+        let mut pmc = PROCESS_MEMORY_COUNTERS::default();
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut pmc,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .as_bool()
+        {
+            let mb = (pmc.WorkingSetSize as f64) / (1024.0 * 1024.0);
+            return (mb * 10.0).round() / 10.0;
+        }
+    }
+    0.0
+}
+
+#[tauri::command]
+pub async fn get_system_overview(state: State<'_, AppState>) -> Result<SystemOverview, String> {
+    let settings = state.storage.load_settings();
+    let monitors = enumerate_monitors();
+    let windows = enumerate_windows();
+    let audio_devices = enumerate_audio_devices();
+    let encoder_capabilities = get_encoder_capabilities(false);
+    let recordings = state.storage.load_recordings();
+    let free_bytes = get_available_disk_space(Path::new(&settings.output_directory));
+    let free_disk_gb = ((free_bytes as f64) / (1024.0 * 1024.0 * 1024.0) * 10.0).round() / 10.0;
+
+    let performance = PerformanceMetrics {
+        memory_usage_mb: measure_process_memory_mb(),
+        free_disk_gb,
+        is_recording: state.coordinator.is_active(),
+        is_exporting: state.export_running.load(Ordering::Relaxed),
+    };
+
+    Ok(SystemOverview {
+        monitors,
+        windows,
+        audio_devices,
+        encoder_capabilities,
+        settings,
+        recordings,
+        performance,
+    })
+}
+
+#[tauri::command]
+pub async fn get_performance_metrics(
+    state: State<'_, AppState>,
+) -> Result<PerformanceMetrics, String> {
+    let settings = state.storage.load_settings();
+    let free_bytes = get_available_disk_space(Path::new(&settings.output_directory));
+    let free_disk_gb = ((free_bytes as f64) / (1024.0 * 1024.0 * 1024.0) * 10.0).round() / 10.0;
+
+    Ok(PerformanceMetrics {
+        memory_usage_mb: measure_process_memory_mb(),
+        free_disk_gb,
+        is_recording: state.coordinator.is_active(),
+        is_exporting: state.export_running.load(Ordering::Relaxed),
+    })
+}
+
+#[tauri::command]
+pub async fn refresh_capture_sources() -> Result<(Vec<MonitorInfo>, Vec<CapturableWindow>), String>
+{
+    Ok((enumerate_monitors(), enumerate_windows()))
+}
+
+#[tauri::command]
+pub async fn get_audio_devices() -> Result<Vec<AudioDeviceInfo>, String> {
+    Ok(enumerate_audio_devices())
+}
+
+#[tauri::command]
+pub async fn get_source_preview(
+    app: AppHandle,
+    mode: String,
+    monitor_handle: Option<isize>,
+    window_hwnd: Option<isize>,
+    region: Option<RegionRect>,
+) -> Result<String, String> {
+    // Temporarily exclude our own main window from capture during display/region preview
+    // so the user sees their actual desktop behind Recora instead of a hall-of-mirrors!
+    let mut main_hwnd_val = None;
+    if mode != "window" {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if let Ok(hwnd) = main_win.hwnd() {
+                main_hwnd_val = Some(hwnd.0 as isize);
+                let _ = set_window_excluded_from_capture(hwnd.0 as isize, true);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+
+    let res = capture_source_preview(&mode, monitor_handle, window_hwnd, region);
+
+    if let Some(h) = main_hwnd_val {
+        let _ = set_window_excluded_from_capture(h, false);
+    }
+
+    res
+}
+
+#[tauri::command]
+pub async fn sample_audio_levels(
+    mic_device_id: Option<String>,
+    sys_device_id: Option<String>,
+    mic_vol: f32,
+    sys_vol: f32,
+) -> Result<AudioLevels, String> {
+    Ok(probe_audio_levels(
+        mic_device_id.as_deref(),
+        sys_device_id.as_deref(),
+        mic_vol,
+        sys_vol,
+    ))
+}
+
+#[tauri::command]
+pub async fn start_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: StartRecordingConfig,
+) -> Result<RecordingStatus, String> {
+    let settings = state.storage.load_settings();
+
+    // Start the native capture & encoding coordinator on this async worker thread
+    // (never blocking the Win32 UI thread or spawning a deadlocking second WebView2 window!)
+    let status = state.coordinator.start_recording(config)?;
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        if settings.minimize_on_record {
+            let _ = main_win.minimize();
+        }
+    }
+
+    let _ = app.emit("recording-state-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn pause_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RecordingStatus, String> {
+    let status = state.coordinator.pause_recording()?;
+    let _ = app.emit("recording-state-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn resume_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RecordingStatus, String> {
+    let status = state.coordinator.resume_recording()?;
+    let _ = app.emit("recording-state-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn stop_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RecordingItem, String> {
+    close_indicator_window(&app);
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(hwnd) = main_win.hwnd() {
+            let _ = set_window_excluded_from_capture(hwnd.0 as isize, false);
+        }
+        let _ = main_win.unminimize();
+        let _ = main_win.set_focus();
+    }
+
+    let item = state.coordinator.stop_recording(&state.storage)?;
+    let idle_status = state.coordinator.get_status();
+    let _ = app.emit("recording-state-changed", &idle_status);
+    let _ = app.emit("recording-finished", &item);
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn get_recording_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RecordingStatus, String> {
+    let status = state.coordinator.get_status();
+    if status.state == "auto_stopping" {
+        let warn_msg = status.warning.clone();
+        close_indicator_window(&app);
+        if let Ok(item) = state.coordinator.stop_recording(&state.storage) {
+            let _ = app.emit(
+                "recording-auto-stopped",
+                serde_json::json!({
+                    "recording": item,
+                    "reason": warn_msg.unwrap_or_else(|| "Recording automatically finalized.".to_string())
+                }),
+            );
+        }
+        return Ok(state.coordinator.get_status());
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn update_live_audio_volumes(
+    state: State<'_, AppState>,
+    system_volume: f32,
+    mic_volume: f32,
+) -> Result<(), String> {
+    state
+        .coordinator
+        .update_live_volumes(system_volume, mic_volume)
+}
+
+#[tauri::command]
+pub async fn get_recordings(state: State<'_, AppState>) -> Result<Vec<RecordingItem>, String> {
+    Ok(state.storage.load_recordings())
+}
+
+#[tauri::command]
+pub async fn rename_recording(
+    state: State<'_, AppState>,
+    id: String,
+    new_name: String,
+) -> Result<RecordingItem, String> {
+    state.storage.rename_recording(&id, &new_name)
+}
+
+#[tauri::command]
+pub async fn delete_recording(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.storage.delete_recording(&id)
+}
+
+#[tauri::command]
+pub async fn open_recording_file(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let items = state.storage.load_recordings();
+    let rec = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let path = PathBuf::from(&rec.file_path);
+    if !path.is_file() {
+        return Err("Recording file no longer exists on disk.".to_string());
+    }
+
+    Command::new("explorer.exe")
+        .arg(path.to_string_lossy().to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to open media player: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reveal_recording_in_folder(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let items = state.storage.load_recordings();
+    let rec = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let path = PathBuf::from(&rec.file_path);
+    if !path.exists() {
+        return Err("Recording file does not exist on disk.".to_string());
+    }
+
+    Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.to_string_lossy()))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to open file location in Explorer: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_output_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        std::fs::create_dir_all(&p)
+            .map_err(|e| format!("Directory '{}' does not exist: {}", path, e))?;
+    }
+    Command::new("explorer.exe")
+        .arg(p.to_string_lossy().to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to open folder in Explorer: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pick_output_folder(current_dir: Option<String>) -> Result<Option<String>, String> {
+    let initial = current_dir.unwrap_or_default().replace('\'', "''");
+    let ps_script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $dlg.Description = 'Select Recora Output Folder'; \
+         $dlg.ShowNewFolderButton = $true; \
+         if ('{}' -ne '' -and (Test-Path '{}')) {{ $dlg.SelectedPath = '{}' }}; \
+         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.SelectedPath }}",
+        initial, initial, initial
+    );
+
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", &ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
+
+    let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if selected.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(selected))
+    }
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    state.storage.save_settings(&settings)?;
+    Ok(state.storage.load_settings())
+}
+
+#[tauri::command]
+pub async fn clean_temp_files(state: State<'_, AppState>) -> Result<u64, String> {
+    if state.coordinator.is_active() || state.export_running.load(Ordering::Relaxed) {
+        return Err(
+            "Cannot clean temporary files while a recording or export is active.".to_string(),
+        );
+    }
+    state.storage.clean_temp_files()
+}
+
+#[tauri::command]
+pub async fn start_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ExportRequest,
+) -> Result<String, String> {
+    if state.export_running.load(Ordering::Relaxed) {
+        return Err("An export operation is already in progress.".to_string());
+    }
+
+    state.export_cancel_flag.store(false, Ordering::SeqCst);
+    state.export_running.store(true, Ordering::SeqCst);
+
+    let cancel_flag = state.export_cancel_flag.clone();
+    let running_flag = state.export_running.clone();
+    let app_handle = app.clone();
+
+    std::thread::spawn(move || {
+        let app_prog = app_handle.clone();
+        let res = run_export_job(request, cancel_flag, move |ev: ExportProgressEvent| {
+            let _ = app_prog.emit("export-progress", &ev);
+        });
+
+        running_flag.store(false, Ordering::SeqCst);
+
+        if let Err(err_msg) = res {
+            let _ = app_handle.emit(
+                "export-progress",
+                ExportProgressEvent {
+                    job_id: "error".to_string(),
+                    status: if err_msg.contains("cancelled") {
+                        "cancelled".to_string()
+                    } else {
+                        "error".to_string()
+                    },
+                    progress_percent: 0.0,
+                    elapsed_seconds: 0.0,
+                    output_path: None,
+                    output_size_bytes: None,
+                    message: err_msg,
+                },
+            );
+        }
+    });
+
+    Ok("Export started".to_string())
+}
+
+#[tauri::command]
+pub async fn cancel_export(state: State<'_, AppState>) -> Result<(), String> {
+    state.export_cancel_flag.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_region_selector_overlay(
+    app: AppHandle,
+    _monitor_handle: Option<isize>,
+) -> Result<(), String> {
+    // Emit event to open the instant in-app interactive region selector modal
+    // (which captures the clean desktop behind Recora using WDA_EXCLUDEFROMCAPTURE,
+    // avoiding any multi-WebView2 window creation freeze!)
+    let _ = app.emit("open-inapp-region-selector", true);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn confirm_region_selection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    region: RegionRect,
+) -> Result<RegionRect, String> {
+    let clean = RegionRect {
+        x: region.x,
+        y: region.y,
+        width: (region.width & !1).max(32),
+        height: (region.height & !1).max(32),
+        monitor_id: region.monitor_id,
+    };
+    *state.selected_region.lock() = Some(clean);
+
+    if let Some(overlay) = app.get_webview_window("region-selector") {
+        let _ = overlay.close();
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_focus();
+    }
+
+    let _ = app.emit("region-selected", &clean);
+    Ok(clean)
+}
+
+#[tauri::command]
+pub async fn close_region_selector_overlay(app: AppHandle) -> Result<(), String> {
+    if let Some(overlay) = app.get_webview_window("region-selector") {
+        let _ = overlay.close();
+    }
+    let _ = app.emit("open-inapp-region-selector", false);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_focus();
+    }
+    Ok(())
+}
+
+pub fn close_indicator_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("recording-indicator") {
+        let _ = win.close();
+    }
+}

@@ -1,0 +1,967 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
+};
+use std::time::Instant;
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+static CACHED_CAPABILITIES: OnceLock<EncoderCapabilities> = OnceLock::new();
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncoderInfo {
+    pub id: String,
+    pub name: String,
+    pub codec: String, // "h264" or "h265"
+    pub is_hardware: bool,
+    pub vendor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncoderCapabilities {
+    pub ffmpeg_available: bool,
+    pub ffmpeg_path: String,
+    pub ffmpeg_version: String,
+    pub available_h264_encoders: Vec<EncoderInfo>,
+    pub available_h265_encoders: Vec<EncoderInfo>,
+    pub recommended_h264: String,
+    pub recommended_h265: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportRequest {
+    pub source_recording_id: String,
+    pub source_path: String,
+    pub export_mode: String, // "original", "compressed", "custom"
+    pub preset: Option<String>, // "smaller", "balanced", "high", "lossless"
+    pub container: String, // "mp4" or "mkv"
+    pub video_codec: String, // "h264", "h265", "copy"
+    pub prefer_hardware: bool,
+    pub resolution: String, // "source", "2160p", "1440p", "1080p", "720p", "480p"
+    pub fps: u32, // 0 = source, or 15/24/30/60
+    pub video_bitrate_kbps: Option<u32>,
+    pub crf: Option<u32>,
+    pub audio_codec: String, // "aac", "opus", "mp3", "copy", "none"
+    pub audio_bitrate_kbps: u32,
+    pub custom_output_path: Option<String>,
+    pub duration_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportProgressEvent {
+    pub job_id: String,
+    pub status: String, // "running", "completed", "cancelled", "error"
+    pub progress_percent: f64,
+    pub elapsed_seconds: f64,
+    pub output_path: Option<String>,
+    pub output_size_bytes: Option<u64>,
+    pub message: String,
+}
+
+pub fn locate_ffmpeg() -> Option<PathBuf> {
+    // 1. Check alongside current executable or in binaries/ subdir
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sidecar = dir.join("ffmpeg.exe");
+            if sidecar.is_file() {
+                return Some(sidecar);
+            }
+            let bin_sub = dir.join("binaries").join("ffmpeg.exe");
+            if bin_sub.is_file() {
+                return Some(bin_sub);
+            }
+        }
+    }
+
+    // 2. Check PATH via where.exe
+    if let Ok(out) = Command::new("where.exe")
+        .arg("ffmpeg")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            for line in s.lines() {
+                let p = PathBuf::from(line.trim());
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    // 3. Check WinGet Links and Packages directory
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(&local_app_data)
+            .join("Microsoft")
+            .join("WinGet");
+        let link = base.join("Links").join("ffmpeg.exe");
+        if link.is_file() {
+            return Some(link);
+        }
+        let pkgs = base.join("Packages");
+        if let Ok(entries) = fs::read_dir(pkgs) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("Gyan.FFmpeg") || name.to_lowercase().contains("ffmpeg") {
+                    if let Some(found) = find_file_recursive(&entry.path(), "ffmpeg.exe", 4) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Common static locations
+    for candidate in [
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+        r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    None
+}
+
+fn find_file_recursive(dir: &Path, target_name: &str, max_depth: u32) -> Option<PathBuf> {
+    if max_depth == 0 {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.eq_ignore_ascii_case(target_name) {
+                    return Some(path);
+                }
+            }
+        } else if path.is_dir() {
+            if let Some(found) = find_file_recursive(&path, target_name, max_depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub fn get_encoder_capabilities(force_refresh: bool) -> EncoderCapabilities {
+    if !force_refresh {
+        if let Some(cached) = CACHED_CAPABILITIES.get() {
+            return cached.clone();
+        }
+    }
+    let caps = probe_encoder_capabilities();
+    let _ = CACHED_CAPABILITIES.set(caps.clone());
+    caps
+}
+
+fn probe_encoder_capabilities() -> EncoderCapabilities {
+    let Some(ffmpeg_path) = locate_ffmpeg() else {
+        return EncoderCapabilities {
+            ffmpeg_available: false,
+            ffmpeg_path: String::new(),
+            ffmpeg_version: "FFmpeg not found".to_string(),
+            available_h264_encoders: Vec::new(),
+            available_h265_encoders: Vec::new(),
+            recommended_h264: "libx264".to_string(),
+            recommended_h265: None,
+        };
+    };
+
+    let version_out = Command::new(&ffmpeg_path)
+        .arg("-version")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    let ffmpeg_version = match version_out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .next()
+            .unwrap_or("FFmpeg")
+            .to_string(),
+        _ => "FFmpeg".to_string(),
+    };
+
+    let mut h264_list = Vec::new();
+    let mut h265_list = Vec::new();
+
+    let h264_candidates = [
+        ("h264_nvenc", "NVIDIA NVENC H.264 (Hardware)", true, "NVIDIA"),
+        ("h264_qsv", "Intel QuickSync H.264 (Hardware)", true, "Intel"),
+        ("h264_amf", "AMD AMF H.264 (Hardware)", true, "AMD"),
+        ("h264_mf", "Windows MediaFoundation H.264", true, "Microsoft"),
+        ("libx264", "x264 CPU Software Encoder", false, "CPU"),
+    ];
+
+    for (id, name, is_hw, vendor) in h264_candidates {
+        if test_encoder_works(&ffmpeg_path, id) {
+            h264_list.push(EncoderInfo {
+                id: id.to_string(),
+                name: name.to_string(),
+                codec: "h264".to_string(),
+                is_hardware: is_hw,
+                vendor: vendor.to_string(),
+            });
+        }
+    }
+
+    let h265_candidates = [
+        ("hevc_nvenc", "NVIDIA NVENC HEVC/H.265 (Hardware)", true, "NVIDIA"),
+        ("hevc_qsv", "Intel QuickSync HEVC/H.265 (Hardware)", true, "Intel"),
+        ("hevc_amf", "AMD AMF HEVC/H.265 (Hardware)", true, "AMD"),
+        ("hevc_mf", "Windows MediaFoundation HEVC/H.265", true, "Microsoft"),
+        ("libx265", "x265 CPU Software Encoder", false, "CPU"),
+    ];
+
+    for (id, name, is_hw, vendor) in h265_candidates {
+        if test_encoder_works(&ffmpeg_path, id) {
+            h265_list.push(EncoderInfo {
+                id: id.to_string(),
+                name: name.to_string(),
+                codec: "h265".to_string(),
+                is_hardware: is_hw,
+                vendor: vendor.to_string(),
+            });
+        }
+    }
+
+    let recommended_h264 = h264_list
+        .first()
+        .map(|e| e.id.clone())
+        .unwrap_or_else(|| "libx264".to_string());
+    let recommended_h265 = h265_list.first().map(|e| e.id.clone());
+
+    EncoderCapabilities {
+        ffmpeg_available: true,
+        ffmpeg_path: ffmpeg_path.to_string_lossy().to_string(),
+        ffmpeg_version,
+        available_h264_encoders: h264_list,
+        available_h265_encoders: h265_list,
+        recommended_h264,
+        recommended_h265,
+    }
+}
+
+fn test_encoder_works(ffmpeg_path: &Path, encoder_id: &str) -> bool {
+    let res = Command::new(ffmpeg_path)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=128x128:r=30",
+            "-frames:v",
+            "1",
+            "-c:v",
+            encoder_id,
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "null",
+            "-",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    matches!(res, Ok(out) if out.status.success())
+}
+
+pub fn choose_video_encoder(codec: &str, prefer_hardware: bool, is_lossless: bool) -> String {
+    let caps = get_encoder_capabilities(false);
+    if is_lossless {
+        return if codec == "h265" {
+            "libx265".to_string()
+        } else {
+            "libx264".to_string()
+        };
+    }
+
+    let list = if codec == "h265" {
+        &caps.available_h265_encoders
+    } else {
+        &caps.available_h264_encoders
+    };
+
+    if prefer_hardware {
+        if let Some(hw) = list.iter().find(|e| e.is_hardware) {
+            return hw.id.clone();
+        }
+    }
+
+    if let Some(sw) = list.iter().find(|e| !e.is_hardware) {
+        return sw.id.clone();
+    }
+
+    if codec == "h265" {
+        "libx265".to_string()
+    } else {
+        "libx264".to_string()
+    }
+}
+
+pub fn compute_scaled_dimensions(src_w: u32, src_h: u32, target_res: &str) -> (u32, u32) {
+    let target_h = match target_res {
+        "2160p" | "4k" => 2160,
+        "1440p" | "2k" => 1440,
+        "1080p" => 1080,
+        "720p" => 720,
+        "480p" => 480,
+        _ => return ((src_w & !1).max(2), (src_h & !1).max(2)),
+    };
+
+    if src_h <= target_h {
+        return ((src_w & !1).max(2), (src_h & !1).max(2));
+    }
+
+    let ratio = src_w as f64 / src_h as f64;
+    let new_h = (target_h & !1).max(2);
+    let new_w = (((new_h as f64 * ratio).round() as u32) & !1).max(2);
+    (new_w, new_h)
+}
+
+pub struct RealtimeVideoEncoder {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    pub encoder_name: String,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub temp_video_path: PathBuf,
+    ffmpeg_path: PathBuf,
+    src_width: u32,
+    src_height: u32,
+    target_res: String,
+    fps: u32,
+    codec: String,
+    quality_preset: String,
+    frames_written: u64,
+}
+
+impl RealtimeVideoEncoder {
+    pub fn start(
+        temp_video_path: PathBuf,
+        src_width: u32,
+        src_height: u32,
+        target_res: &str,
+        fps: u32,
+        codec: &str,
+        prefer_hardware: bool,
+        quality_preset: &str,
+    ) -> Result<Self, String> {
+        let ffmpeg_path = locate_ffmpeg().ok_or_else(|| {
+            "FFmpeg binary was not found. Please ensure FFmpeg is installed via WinGet or placed in the application folder.".to_string()
+        })?;
+
+        let is_lossless = quality_preset == "lossless";
+        let chosen_encoder = choose_video_encoder(codec, prefer_hardware, is_lossless);
+
+        match Self::spawn_encoder_process(
+            &ffmpeg_path,
+            &temp_video_path,
+            src_width,
+            src_height,
+            target_res,
+            fps,
+            codec,
+            &chosen_encoder,
+            quality_preset,
+        ) {
+            Ok(enc) => Ok(enc),
+            Err(primary_err) => {
+                let fallback_encoder = if codec == "h265" { "libx265" } else { "libx264" };
+                if chosen_encoder != fallback_encoder {
+                    Self::spawn_encoder_process(
+                        &ffmpeg_path,
+                        &temp_video_path,
+                        src_width,
+                        src_height,
+                        target_res,
+                        fps,
+                        codec,
+                        fallback_encoder,
+                        quality_preset,
+                    )
+                } else {
+                    Err(primary_err)
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_encoder_process(
+        ffmpeg_path: &Path,
+        temp_video_path: &Path,
+        src_width: u32,
+        src_height: u32,
+        target_res: &str,
+        fps: u32,
+        codec: &str,
+        encoder_name: &str,
+        quality_preset: &str,
+    ) -> Result<Self, String> {
+        let (out_w, out_h) = compute_scaled_dimensions(src_width, src_height, target_res);
+
+        let mut args: Vec<String> = vec![
+            "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-f".into(),
+            "rawvideo".into(),
+            "-pixel_format".into(),
+            "bgra".into(),
+            "-video_size".into(),
+            format!("{}x{}", src_width, src_height),
+            "-framerate".into(),
+            fps.to_string(),
+            "-i".into(),
+            "pipe:0".into(),
+        ];
+
+        if out_w != src_width || out_h != src_height {
+            args.push("-vf".into());
+            args.push(format!("scale={}:{}:flags=fast_bilinear", out_w, out_h));
+        }
+
+        args.push("-c:v".into());
+        args.push(encoder_name.to_string());
+
+        let (crf_val, bitrate_mbps) = match quality_preset {
+            "lossless" => (0, 45),
+            "high" => (18, 16),
+            "compact" => (28, 4),
+            _ => (22, 9),
+        };
+
+        if encoder_name == "libx264" {
+            args.extend([
+                "-preset".into(),
+                "ultrafast".into(),
+                "-tune".into(),
+                "zerolatency".into(),
+                "-crf".into(),
+                crf_val.to_string(),
+                "-pix_fmt".into(),
+                if crf_val == 0 {
+                    "yuv444p".into()
+                } else {
+                    "yuv420p".into()
+                },
+            ]);
+        } else if encoder_name == "libx265" {
+            args.extend([
+                "-preset".into(),
+                "ultrafast".into(),
+                "-x265-params".into(),
+                if crf_val == 0 {
+                    "lossless=1".into()
+                } else {
+                    format!("crf={}", crf_val)
+                },
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+            ]);
+        } else if encoder_name.contains("nvenc") {
+            args.extend([
+                "-preset".into(),
+                "p3".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                crf_val.max(14).to_string(),
+                "-b:v".into(),
+                format!("{}M", bitrate_mbps),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+            ]);
+        } else {
+            args.extend([
+                "-b:v".into(),
+                format!("{}M", bitrate_mbps),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+            ]);
+        }
+
+        args.push(temp_video_path.to_string_lossy().to_string());
+
+        let mut child = Command::new(ffmpeg_path)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to spawn FFmpeg encoder ({}): {}", encoder_name, e))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed to open FFmpeg stdin pipe.".to_string())?;
+
+        Ok(Self {
+            child: Some(child),
+            stdin: Some(stdin),
+            encoder_name: encoder_name.to_string(),
+            output_width: out_w,
+            output_height: out_h,
+            temp_video_path: temp_video_path.to_path_buf(),
+            ffmpeg_path: ffmpeg_path.to_path_buf(),
+            src_width,
+            src_height,
+            target_res: target_res.to_string(),
+            fps,
+            codec: codec.to_string(),
+            quality_preset: quality_preset.to_string(),
+            frames_written: 0,
+        })
+    }
+
+    pub fn write_raw_bgra_frame(&mut self, bgra_bytes: &[u8]) -> Result<(), String> {
+        let write_res = if let Some(stdin) = self.stdin.as_mut() {
+            stdin.write_all(bgra_bytes)
+        } else {
+            return Err("Encoder stdin pipe is already closed.".to_string());
+        };
+
+        if let Err(e) = write_res {
+            // If a hardware encoder failed on the initial frames (e.g., driver rejected resolution),
+            // automatically switch to CPU software encoding (libx264/libx265) so recording succeeds!
+            let fallback = if self.codec == "h265" {
+                "libx265"
+            } else {
+                "libx264"
+            };
+            if self.frames_written < 5 && self.encoder_name != fallback {
+                let _ = self.stdin.take();
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let mut sw_enc = Self::spawn_encoder_process(
+                    &self.ffmpeg_path,
+                    &self.temp_video_path,
+                    self.src_width,
+                    self.src_height,
+                    &self.target_res,
+                    self.fps,
+                    &self.codec,
+                    fallback,
+                    &self.quality_preset,
+                )?;
+                sw_enc.write_raw_bgra_frame(bgra_bytes)?;
+                *self = sw_enc;
+                return Ok(());
+            }
+            return Err(format!("Failed writing video frame to FFmpeg pipe: {}", e));
+        }
+
+        self.frames_written += 1;
+        Ok(())
+    }
+
+    pub fn finish(&mut self) -> Result<PathBuf, String> {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.flush();
+        }
+        let Some(child) = self.child.take() else {
+            return Ok(self.temp_video_path.clone());
+        };
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed waiting for FFmpeg encoder to finalize: {}", e))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "FFmpeg video encoder exited with error: {}",
+                stderr.trim()
+            ));
+        }
+
+        Ok(self.temp_video_path.clone())
+    }
+}
+
+/// Muxes the encoded video stream and synchronized WAV audio stream into the final MP4/MKV file
+/// using stream-copy (`-c:v copy`) for instantaneous finalization without re-encoding video.
+pub fn finalize_recording_mux(
+    temp_video_path: &Path,
+    temp_audio_path: Option<&Path>,
+    final_output_path: &Path,
+    audio_bitrate_kbps: u32,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found during finalization.")?;
+
+    let has_valid_audio = temp_audio_path
+        .and_then(|p| fs::metadata(p).ok().map(|m| m.len() > 128))
+        .unwrap_or(false);
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        temp_video_path.to_string_lossy().to_string(),
+    ];
+
+    if has_valid_audio {
+        if let Some(aud) = temp_audio_path {
+            args.push("-i".into());
+            args.push(aud.to_string_lossy().to_string());
+            args.extend([
+                "-map".into(),
+                "0:v:0".into(),
+                "-map".into(),
+                "1:a:0".into(),
+                "-c:v".into(),
+                "copy".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                format!("{}k", audio_bitrate_kbps.clamp(64, 320)),
+                "-shortest".into(),
+            ]);
+        }
+    } else {
+        args.extend(["-c:v".into(), "copy".into()]);
+    }
+
+    if final_output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("mp4"))
+        .unwrap_or(true)
+    {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+
+    args.push(final_output_path.to_string_lossy().to_string());
+
+    let out = Command::new(&ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg finalizer mux: {}", e))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to finalize video container: {}", stderr.trim()));
+    }
+
+    validate_video_file(final_output_path)
+}
+
+/// Validates that an exported or recorded media file exists, is non-empty, and has a valid container header.
+pub fn validate_video_file(path: &Path) -> Result<u64, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Output file '{}' was not created: {}", path.display(), e))?;
+    if !meta.is_file() || meta.len() < 256 {
+        return Err(format!(
+            "Output file '{}' is empty or incomplete ({} bytes).",
+            path.display(),
+            meta.len()
+        ));
+    }
+
+    let mut header = [0u8; 16];
+    let mut f = fs::File::open(path)
+        .map_err(|e| format!("Cannot read output file for validation: {}", e))?;
+    use std::io::Read;
+    let n = f
+        .read(&mut header)
+        .map_err(|e| format!("Cannot read header from output file: {}", e))?;
+    if n < 12 {
+        return Err("Output video file header is truncated.".to_string());
+    }
+
+    let is_mp4 = &header[4..8] == b"ftyp" || &header[4..8] == b"moov" || &header[4..8] == b"mdat";
+    let is_mkv = header[0..4] == [0x1A, 0x45, 0xDF, 0xA3]; // EBML header for MKV/WebM
+
+    if !is_mp4 && !is_mkv {
+        return Err("Output file does not contain a valid MP4 or MKV container header.".to_string());
+    }
+
+    Ok(meta.len())
+}
+
+/// Runs an asynchronous Export / Compression job with real-time progress reporting and safe cancellation.
+pub fn run_export_job<F>(
+    req: ExportRequest,
+    cancel_flag: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<(PathBuf, u64), String>
+where
+    F: FnMut(ExportProgressEvent),
+{
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg is not available for export.")?;
+    let src_path = PathBuf::from(&req.source_path);
+    if !src_path.is_file() {
+        return Err(format!(
+            "Source recording file '{}' does not exist.",
+            src_path.display()
+        ));
+    }
+
+    let ext = if req.container.eq_ignore_ascii_case("mkv") {
+        "mkv"
+    } else {
+        "mp4"
+    };
+
+    let out_path = if let Some(ref custom) = req.custom_output_path {
+        let p = PathBuf::from(custom);
+        if p == src_path {
+            return Err("Export destination cannot overwrite the original recording.".to_string());
+        }
+        p
+    } else {
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("recording");
+        let suffix = match req.export_mode.as_str() {
+            "original" => "source_copy",
+            "compressed" => req.preset.as_deref().unwrap_or("compressed"),
+            _ => "custom_export",
+        };
+        let parent = src_path
+            .parent()
+            .ok_or("Invalid source parent directory.")?;
+        let timestamp = chrono::Utc::now().format("%H%M%S");
+        parent.join(format!("{}_{}_{}.{}", stem, suffix, timestamp, ext))
+    };
+
+    if out_path == src_path {
+        return Err("Export output path must be different from the original file.".to_string());
+    }
+
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let start_inst = Instant::now();
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        src_path.to_string_lossy().to_string(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-nostats".into(),
+    ];
+
+    if req.export_mode == "original" && req.preset.as_deref() != Some("lossless") {
+        // OPTION 1: Stream copy / remux without re-encoding
+        args.extend(["-c".into(), "copy".into()]);
+    } else {
+        // Video Filters (Resolution & FPS)
+        let mut vf_parts = Vec::new();
+        match req.resolution.as_str() {
+            "2160p" => vf_parts.push("scale=-2:2160".to_string()),
+            "1440p" => vf_parts.push("scale=-2:1440".to_string()),
+            "1080p" => vf_parts.push("scale=-2:1080".to_string()),
+            "720p" => vf_parts.push("scale=-2:720".to_string()),
+            "480p" => vf_parts.push("scale=-2:480".to_string()),
+            _ => {}
+        }
+        if !vf_parts.is_empty() {
+            args.push("-vf".into());
+            args.push(vf_parts.join(","));
+        }
+        if req.fps > 0 {
+            args.push("-r".into());
+            args.push(req.fps.to_string());
+        }
+
+        // Video Codec
+        let is_lossless = req.preset.as_deref() == Some("lossless");
+        if req.video_codec == "copy" {
+            args.extend(["-c:v".into(), "copy".into()]);
+        } else {
+            let codec_key = if req.video_codec == "h265" || req.video_codec == "hevc" {
+                "h265"
+            } else {
+                "h264"
+            };
+            let encoder = choose_video_encoder(codec_key, req.prefer_hardware, is_lossless);
+            args.extend(["-c:v".into(), encoder.clone()]);
+
+            if is_lossless {
+                if encoder == "libx265" {
+                    args.extend(["-preset".into(), "fast".into(), "-x265-params".into(), "lossless=1".into()]);
+                } else {
+                    args.extend(["-preset".into(), "fast".into(), "-crf".into(), "0".into()]);
+                }
+            } else if let Some(kbps) = req.video_bitrate_kbps {
+                let k = kbps.clamp(300, 80_000);
+                args.extend([
+                    "-b:v".into(),
+                    format!("{}k", k),
+                    "-maxrate".into(),
+                    format!("{}k", (k as f64 * 1.25) as u32),
+                    "-bufsize".into(),
+                    format!("{}k", k * 2),
+                ]);
+                if encoder == "libx264" || encoder == "libx265" {
+                    args.extend(["-preset".into(), "medium".into()]);
+                }
+            } else {
+                let crf = req.crf.unwrap_or_else(|| match req.preset.as_deref() {
+                    Some("smaller") => 28,
+                    Some("high") => 18,
+                    _ => 23,
+                });
+                if encoder == "libx264" {
+                    args.extend(["-preset".into(), "medium".into(), "-crf".into(), crf.to_string()]);
+                } else if encoder == "libx265" {
+                    args.extend([
+                        "-preset".into(),
+                        "medium".into(),
+                        "-crf".into(),
+                        (crf + 2).to_string(),
+                    ]);
+                } else {
+                    // Hardware encoder bitrate derived from preset
+                    let kbps = match req.preset.as_deref() {
+                        Some("smaller") => 2500,
+                        Some("high") => 10000,
+                        _ => 5000,
+                    };
+                    args.extend(["-b:v".into(), format!("{}k", kbps)]);
+                }
+            }
+
+            if !is_lossless {
+                args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+            }
+        }
+
+        // Audio Codec
+        match req.audio_codec.as_str() {
+            "none" => args.push("-an".into()),
+            "copy" => args.extend(["-c:a".into(), "copy".into()]),
+            "opus" => args.extend([
+                "-c:a".into(),
+                "libopus".into(),
+                "-b:a".into(),
+                format!("{}k", req.audio_bitrate_kbps.clamp(48, 320)),
+            ]),
+            "mp3" => args.extend([
+                "-c:a".into(),
+                "libmp3lame".into(),
+                "-b:a".into(),
+                format!("{}k", req.audio_bitrate_kbps.clamp(64, 320)),
+            ]),
+            _ => args.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                format!("{}k", req.audio_bitrate_kbps.clamp(64, 320)),
+            ]),
+        }
+    }
+
+    if ext == "mp4" {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    args.push(out_path.to_string_lossy().to_string());
+
+    let mut child = Command::new(&ffmpeg_path)
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to start FFmpeg export process: {}", e))?;
+
+    on_progress(ExportProgressEvent {
+        job_id: job_id.clone(),
+        status: "running".to_string(),
+        progress_percent: 1.0,
+        elapsed_seconds: 0.0,
+        output_path: None,
+        output_size_bytes: None,
+        message: "Export started...".to_string(),
+    });
+
+    let total_us = (req.duration_seconds.max(0.5) * 1_000_000.0) as u64;
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().flatten() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&out_path);
+                on_progress(ExportProgressEvent {
+                    job_id: job_id.clone(),
+                    status: "cancelled".to_string(),
+                    progress_percent: 0.0,
+                    elapsed_seconds: start_inst.elapsed().as_secs_f64(),
+                    output_path: None,
+                    output_size_bytes: None,
+                    message: "Export cancelled by user. Original recording is untouched.".to_string(),
+                });
+                return Err("Export cancelled by user.".to_string());
+            }
+
+            if let Some(val_str) = line.strip_prefix("out_time_us=") {
+                if let Ok(us) = val_str.trim().parse::<u64>() {
+                    let pct = ((us as f64 / total_us as f64) * 100.0).clamp(1.0, 99.0);
+                    on_progress(ExportProgressEvent {
+                        job_id: job_id.clone(),
+                        status: "running".to_string(),
+                        progress_percent: (pct * 10.0).round() / 10.0,
+                        elapsed_seconds: start_inst.elapsed().as_secs_f64(),
+                        output_path: None,
+                        output_size_bytes: None,
+                        message: format!("Encoding video ({:.0}%)...", pct),
+                    });
+                }
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for export completion: {}", e))?;
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        let _ = fs::remove_file(&out_path);
+        return Err("Export cancelled by user.".to_string());
+    }
+
+    if !output.status.success() {
+        let _ = fs::remove_file(&out_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("FFmpeg export failed: {}", stderr.trim()));
+    }
+
+    let final_size = validate_video_file(&out_path)?;
+
+    on_progress(ExportProgressEvent {
+        job_id,
+        status: "completed".to_string(),
+        progress_percent: 100.0,
+        elapsed_seconds: start_inst.elapsed().as_secs_f64(),
+        output_path: Some(out_path.to_string_lossy().to_string()),
+        output_size_bytes: Some(final_size),
+        message: "Export completed and verified.".to_string(),
+    });
+
+    Ok((out_path, final_size))
+}

@@ -1,0 +1,52 @@
+name: CI — Test & Build (Windows)
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-verify-windows:
+    name: Test Frontend & Rust Backend (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install FFmpeg for encoding/export tests
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend unit tests (Vitest)
+        run: npm test
+
+      - name: Build frontend production bundle & check TypeScript types
+        run: npm run build
+
+      - name: Run Rust backend unit & Windows integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture --test-threads=1

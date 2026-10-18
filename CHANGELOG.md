@@ -1,0 +1,34 @@
+﻿# Changelog
+
+All notable changes to **Recora** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [1.0.0] - 2026-10-18
+
+### Added
+- **Native Windows Screen & Window Capture Engine (`src-tauri/src/capture/mod.rs`)**:
+  - Full display recording with multi-monitor enumeration, native resolution, refresh rate, and Per-Monitor V2 DPI scaling support.
+  - Application-specific window capture via `Windows.Graphics.Capture` (`IGraphicsCaptureItemInterop::CreateForWindow`) with `PrintWindow(PW_RENDERFULLCONTENT)` fallback.
+  - Automatic detection of DRM/protected windows (`GetWindowDisplayAffinity`) and graceful handling when target windows are minimized or closed mid-recording.
+  - Custom rectangular region recording with GPU-accelerated cropping (`ID3D11DeviceContext::CopySubresourceRegion`) and an interactive region selector overlay (`16:9`, `16:10`, `4:3`, `1:1`, `9:16` presets + 8 resize handles).
+  - Self-exclusion from capture (`SetWindowDisplayAffinity(..., WDA_EXCLUDEFROMCAPTURE)`) so region overlays and recording indicators never pollute the output video.
+- **Synchronized WASAPI Audio Engine (`src-tauri/src/audio/mod.rs`)**:
+  - 4 audio modes: **System + Microphone**, **System Audio Only (WASAPI Loopback)**, **Microphone Only**, and **No Audio**.
+  - Automatic hotplug detection every 2.5 seconds for newly connected Bluetooth/USB headsets and speakers without restarting the app.
+  - Smart resolution of Windows Bluetooth headset microphones (`eCommunications` role) alongside `eConsole` devices, plus multi-endpoint auto-capture in Default mode.
+  - Silent shared-mode keep-alive renderer on loopback endpoints to maintain continuous 48kHz timing across silent intervals.
+  - Independent `0%â€“200%` live volume sliders, microphone pre-amp boost for quiet Bluetooth HFP microphones, and real-time audio level meters.
+- **Hardware-Accelerated Encoding & 3-Mode Export Center (`src-tauri/src/encoding/mod.rs`)**:
+  - Runtime hardware encoder probing and verification for **H.264** and **H.265/HEVC** across NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`), AMD AMF (`h264_amf`, `hevc_amf`), Intel QuickSync (`h264_qsv`, `hevc_qsv`), Windows MediaFoundation (`h264_mf`, `hevc_mf`), and CPU fallback (`libx264`, `libx265`).
+  - **Option 1 â€” Original / Source Quality**: Instant stream-copy remux (`-c copy`) without re-encoding, or true `CRF 0` lossless export.
+  - **Option 2 â€” Compressed Video**: `Smaller File`, `Balanced`, and `High Quality` presets with output file size estimation, live progress bar, elapsed time, and safe cancellation.
+  - **Option 3 â€” Custom Export**: Full control over container (`MP4` / `MKV`), video codec, resolution (`Source`, `4K`, `1440p`, `1080p`, `720p`, `480p`), frame rate (`15`, `24`, `30`, `60` FPS), bitrate/CRF, and audio codec (`AAC`, `Opus`, `MP3`, `Copy`, `Mute`).
+- **Clean, Minimal Dark Desktop UI (`src/App.tsx`)**:
+  - Streamlined 4-tab layout (`Record`, `Videos`, `Export / Compress`, `Settings`) with one-click recording, global keyboard shortcuts (`F9` Start/Stop, `F10` Pause/Resume), local video library with thumbnails, inline rename/delete, and persistent local settings (`%LOCALAPPDATA%\Recora`).
+- **Windows Packaging & Toolchain Reliability**:
+  - Configured `.cargo/config.toml` with `--cfg windows_raw_dylib` to ensure clean COFF import table generation when linking with `llvm-mingw` / `ld.lld`.
+  - Automated NSIS (`.exe`) and WiX (`.msi`) Windows installer packaging.

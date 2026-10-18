@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+src-tauri/target/
+src-tauri/WixTools/
+
+# Local backup / archive artifacts
+Recora-Source/
+*.zip
+*.tar.gz
+*.7z
+
+# Environment variables, secrets & code-signing certificates (NEVER COMMIT)
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*.der
+*.spc
+*.pvk
+
+# IDE, OS & logs
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
