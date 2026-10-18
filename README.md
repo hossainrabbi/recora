@@ -18,15 +18,13 @@
 
 ## Screenshots
 
-> *Placeholder paths — capture and save your screenshots in `docs/screenshots/` when desired:*
-
-| Recording Dashboard (`Record` Tab) | Custom Area Selection & Audio Options |
+| Recording Dashboard (`Record` Tab) | Audio & Video Quality Options |
 | :---: | :---: |
-| ![Recording Dashboard Placeholder](docs/screenshots/dashboard-record.png) | ![Audio & Region Options Placeholder](docs/screenshots/region-and-audio-options.png) |
+| ![Recording Dashboard](docs/screenshots/dashboard-record.png) | ![Audio & Quality Options](docs/screenshots/region-and-audio-options.png) |
 
 | Saved Videos Library (`Videos` Tab) | 3-Mode Export & Compression (`Export` Tab) |
 | :---: | :---: |
-| ![Videos Library Placeholder](docs/screenshots/videos-library.png) | ![Export & Compression Placeholder](docs/screenshots/export-compress.png) |
+| ![Videos Library](docs/screenshots/videos-library.png) | ![Export & Compression](docs/screenshots/export-compress.png) |
 
 ---
 
