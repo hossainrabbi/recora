@@ -985,3 +985,116 @@ pub async fn toggle_draw_overlay(app: AppHandle, open: bool) -> Result<bool, Str
         .map_err(|e| format!("Failed to open drawing overlay: {}", e))?;
     Ok(true)
 }
+
+#[tauri::command]
+pub async fn toggle_keystroke_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
+    if !open {
+        if let Some(win) = app.get_webview_window("keystroke-overlay") {
+            let _ = win.close();
+        }
+        return Ok(false);
+    }
+    if app.get_webview_window("keystroke-overlay").is_some() {
+        return Ok(true);
+    }
+    let url = tauri::WebviewUrl::App("index.html?window=keystroke-overlay".into());
+    tauri::WebviewWindowBuilder::new(&app, "keystroke-overlay", url)
+        .title("Recora Keystrokes")
+        .inner_size(220.0, 48.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .position(480.0, 680.0)
+        .build()
+        .map_err(|e| format!("Failed to open keystroke overlay: {}", e))?;
+
+    #[cfg(windows)]
+    {
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            use std::collections::HashSet;
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU,
+                VK_RBUTTON, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+            };
+
+            let mut prev_keys: HashSet<i32> = HashSet::new();
+            let mut prev_lbtn = false;
+            let mut prev_rbtn = false;
+
+            while app_clone.get_webview_window("keystroke-overlay").is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+
+                unsafe {
+                    let lbtn = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                    let rbtn = (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                    if lbtn && !prev_lbtn {
+                        let _ = app_clone.emit(
+                            "mouse-click-event",
+                            serde_json::json!({ "button": "left" }),
+                        );
+                    }
+                    if rbtn && !prev_rbtn {
+                        let _ = app_clone.emit(
+                            "mouse-click-event",
+                            serde_json::json!({ "button": "right" }),
+                        );
+                    }
+                    prev_lbtn = lbtn;
+                    prev_rbtn = rbtn;
+
+                    let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                    let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                    let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+
+                    let mut candidates: Vec<(i32, &'static str)> = vec![
+                        (VK_RETURN.0 as i32, "Enter"),
+                        (VK_SPACE.0 as i32, "Space"),
+                        (VK_TAB.0 as i32, "Tab"),
+                        (VK_BACK.0 as i32, "Backspace"),
+                        (VK_ESCAPE.0 as i32, "Esc"),
+                    ];
+                    let alpha = [
+                        (0x41, "A"), (0x42, "B"), (0x43, "C"), (0x44, "D"), (0x45, "E"),
+                        (0x46, "F"), (0x47, "G"), (0x48, "H"), (0x49, "I"), (0x4A, "J"),
+                        (0x4B, "K"), (0x4C, "L"), (0x4D, "M"), (0x4E, "N"), (0x4F, "O"),
+                        (0x50, "P"), (0x51, "Q"), (0x52, "R"), (0x53, "S"), (0x54, "T"),
+                        (0x55, "U"), (0x56, "V"), (0x57, "W"), (0x58, "X"), (0x59, "Y"),
+                        (0x5A, "Z"), (0x70, "F1"), (0x71, "F2"), (0x72, "F3"), (0x73, "F4"),
+                        (0x74, "F5"), (0x75, "F6"), (0x76, "F7"), (0x77, "F8"), (0x78, "F9"),
+                        (0x79, "F10"), (0x7A, "F11"), (0x7B, "F12"),
+                    ];
+                    candidates.extend(alpha);
+
+                    let mut current_keys: HashSet<i32> = HashSet::new();
+                    for (vk, name) in candidates {
+                        let down = (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+                        if down {
+                            current_keys.insert(vk);
+                            if !prev_keys.contains(&vk) {
+                                let mut parts: Vec<&str> = Vec::new();
+                                if ctrl {
+                                    parts.push("Ctrl");
+                                }
+                                if alt {
+                                    parts.push("Alt");
+                                }
+                                if shift {
+                                    parts.push("Shift");
+                                }
+                                parts.push(name);
+                                let _ = app_clone.emit("keystroke-event", parts.join(" + "));
+                            }
+                        }
+                    }
+                    prev_keys = current_keys;
+                }
+            }
+        });
+    }
+
+    Ok(true)
+}

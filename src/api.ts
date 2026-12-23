@@ -125,4 +125,6 @@ export const api = {
     tauriInvoke<boolean>("toggle_webcam_overlay", { open }),
   toggleDrawOverlay: (open: boolean) =>
     tauriInvoke<boolean>("toggle_draw_overlay", { open }),
+  toggleKeystrokeOverlay: (open: boolean) =>
+    tauriInvoke<boolean>("toggle_keystroke_overlay", { open }),
 };

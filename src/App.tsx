@@ -31,6 +31,7 @@ import {
   Camera,
   Flag,
   PenTool,
+  Keyboard,
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -163,6 +164,7 @@ export const App: React.FC = () => {
   const [isTakingShot, setIsTakingShot] = useState<boolean>(false);
   const [webcamOpen, setWebcamOpen] = useState<boolean>(false);
   const [drawOpen, setDrawOpen] = useState<boolean>(false);
+  const [keysOpen, setKeysOpen] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{ tag: string; url: string } | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
   const [markers, setMarkers] = useState<number[]>([]);
@@ -1150,6 +1152,27 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <button
+                onClick={async () => {
+                  const next = !keysOpen;
+                  try {
+                    const opened = await api.toggleKeystrokeOverlay(next);
+                    setKeysOpen(opened);
+                  } catch (err: any) {
+                    setBanner({ type: "error", text: String(err) });
+                  }
+                }}
+                className={`px-2.5 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 shrink-0 transition ${
+                  keysOpen
+                    ? "bg-sky-950/50 border-sky-500/40 text-sky-300"
+                    : "bg-surface-800 hover:bg-surface-700 border-slate-700 text-slate-300"
+                }`}
+                title="Toggle floating live keystroke & mouse click overlay"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Keys</span>
+              </button>
 
               <button
                 onClick={async () => {

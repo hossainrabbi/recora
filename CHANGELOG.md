@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.21.0] - 2026-12-23
+
+### Added
+- **Live Keystroke & Mouse Click Overlay (`src/components/KeystrokeOverlay.tsx`, `src-tauri/src/commands/mod.rs`, `src/App.tsx`)**:
+  - Added a **`Keys`** toggle button in the Record toolbar that displays a draggable floating pill showing pressed shortcuts (`Ctrl + C`, `Enter`, `F1–F12`, etc.) and Left/Right mouse clicks live in your tutorial recordings.
+  - Zero extra Rust crates required — uses Windows `GetAsyncKeyState` only while the overlay is open.
+
+---
+
 ## [1.20.0] - 2026-12-23
 
 ### Added
