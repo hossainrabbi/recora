@@ -1029,3 +1029,64 @@ where
 
     Ok((out_path, final_size))
 }
+
+/// Performs an instantaneous lossless trim using stream copy (`-map 0 -c copy`),
+/// preserving original video quality and all separate audio tracks.
+pub fn trim_recording_lossless(
+    source_path: &Path,
+    start_seconds: f64,
+    end_seconds: f64,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for trimming.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+    if end_seconds <= start_seconds + 0.1 {
+        return Err("End time must be at least 0.1s after start time.".to_string());
+    }
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-ss".into(),
+        format!("{:.2}", start_seconds.max(0.0)),
+        "-to".into(),
+        format!("{:.2}", end_seconds),
+        "-i".into(),
+        source_path.to_string_lossy().to_string(),
+        "-map".into(),
+        "0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+    ];
+
+    if output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("mp4"))
+        .unwrap_or(true)
+    {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+
+    args.push(output_path.to_string_lossy().to_string());
+
+    let out = Command::new(&ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg trim: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to trim video: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}

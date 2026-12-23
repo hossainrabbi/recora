@@ -57,6 +57,7 @@ pub fn run() {
             commands::get_recordings,
             commands::rename_recording,
             commands::delete_recording,
+            commands::trim_recording,
             commands::open_recording_file,
             commands::reveal_recording_in_folder,
             commands::open_output_folder,

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.9.0] - 2026-12-23
+
+### Added
+- **Built-in Quick Trim / Cut Editor (`src-tauri/src/encoding/mod.rs`, `src-tauri/src/commands/mod.rs`, `src/App.tsx`)**:
+  - Added a **Trim** (`Scissors`) button on every video card in the **Videos** library.
+  - Losslessly cuts start/end timestamps using FFmpeg stream copy (`-map 0 -c copy`) in seconds, keeping the original recording untouched and preserving all separate PC & Mic audio tracks.
+
+---
+
+## [1.8.1] - 2026-12-23
+
+### Fixed
+- **Windows Process Loopback COM Handler Compilation (`src-tauri/src/audio/mod.rs`)**:
+  - Replaced `#[implement]` macro with a lightweight manual `IActivateAudioInterfaceCompletionHandler_Vtbl` implementation so Window-only audio capture compiles cleanly without extra `windows` crate features.
+
+---
+
 ## [1.8.0] - 2026-12-23
 
 ### Added

@@ -4,8 +4,8 @@ use crate::capture::{
     set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
 };
 use crate::encoding::{
-    get_encoder_capabilities, run_export_job, EncoderCapabilities, ExportProgressEvent,
-    ExportRequest,
+    get_encoder_capabilities, run_export_job, trim_recording_lossless, EncoderCapabilities,
+    ExportProgressEvent, ExportRequest,
 };
 use crate::recording::{RecordingCoordinator, RecordingStatus, StartRecordingConfig};
 use crate::storage::{
@@ -319,6 +319,61 @@ pub async fn rename_recording(
 #[tauri::command]
 pub async fn delete_recording(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.storage.delete_recording(&id)
+}
+
+#[tauri::command]
+pub async fn trim_recording(
+    state: State<'_, AppState>,
+    id: String,
+    start_seconds: f64,
+    end_seconds: f64,
+) -> Result<RecordingItem, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    if !src_path.is_file() {
+        return Err("Source recording file no longer exists on disk.".to_string());
+    }
+
+    let safe_start = start_seconds.max(0.0);
+    let safe_end = end_seconds.min(src.duration_seconds.max(safe_start + 0.2));
+    if safe_end <= safe_start + 0.1 {
+        return Err("Trim range is too short.".to_string());
+    }
+
+    let parent = src_path
+        .parent()
+        .ok_or_else(|| "Invalid source directory.".to_string())?;
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    let ext = src_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4");
+    let stamp = chrono::Utc::now().format("%H%M%S");
+    let new_filename = format!("{}_trimmed_{}.{}", stem, stamp, ext);
+    let out_path = parent.join(&new_filename);
+
+    let new_size = trim_recording_lossless(&src_path, safe_start, safe_end, &out_path)?;
+    let trimmed_dur = ((safe_end - safe_start) * 10.0).round() / 10.0;
+
+    let new_item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        duration_seconds: trimmed_dur,
+        file_size_bytes: new_size,
+        ..src
+    };
+
+    state.storage.add_recording(new_item.clone())?;
+    Ok(new_item)
 }
 
 #[tauri::command]

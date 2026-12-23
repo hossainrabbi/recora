@@ -68,6 +68,12 @@ export const api = {
   renameRecording: (id: string, newName: string) =>
     tauriInvoke<RecordingItem>("rename_recording", { id, newName }),
   deleteRecording: (id: string) => tauriInvoke<void>("delete_recording", { id }),
+  trimRecording: (id: string, startSeconds: number, endSeconds: number) =>
+    tauriInvoke<RecordingItem>("trim_recording", {
+      id,
+      startSeconds,
+      endSeconds,
+    }),
   openRecordingFile: (id: string) => tauriInvoke<void>("open_recording_file", { id }),
   revealRecordingInFolder: (id: string) =>
     tauriInvoke<void>("reveal_recording_in_folder", { id }),

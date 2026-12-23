@@ -26,6 +26,7 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ChevronUp,
+  Scissors,
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -143,6 +144,10 @@ export const App: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isCleaningTemp, setIsCleaningTemp] = useState<boolean>(false);
+  const [trimTarget, setTrimTarget] = useState<RecordingItem | null>(null);
+  const [trimStart, setTrimStart] = useState<number>(0);
+  const [trimEnd, setTrimEnd] = useState<number>(0);
+  const [isTrimming, setIsTrimming] = useState<boolean>(false);
 
   // Notification banner
   const [banner, setBanner] = useState<{
@@ -721,7 +726,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.8.0
+            v1.9.0
           </div>
         </div>
       </aside>
@@ -1490,6 +1495,17 @@ export const App: React.FC = () => {
 
                       <div className="flex items-center gap-1">
                         <button
+                          onClick={() => {
+                            setTrimTarget(rec);
+                            setTrimStart(0);
+                            setTrimEnd(Math.max(0.5, Number(rec.duration_seconds.toFixed(1))));
+                          }}
+                          className="p-1.5 rounded hover:bg-[#2a2a32] text-zinc-400 hover:text-zinc-100"
+                          title="Trim / Cut"
+                        >
+                          <Scissors className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => api.revealRecordingInFolder(rec.id)}
                           className="p-1.5 rounded hover:bg-surface-700 text-slate-400 hover:text-slate-100"
                           title="Show in folder"
@@ -1772,7 +1788,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.8.0</span>
+                  <span>Recora v1.9.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available
@@ -1811,6 +1827,124 @@ export const App: React.FC = () => {
           </div>
         )}
       </main>
+
+      {/* Quick Lossless Trim Modal */}
+      {trimTarget && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 animate-fade-in">
+          <div className="w-full max-w-md panel-elevated rounded-xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Scissors className="w-4 h-4 text-zinc-300" />
+                  Quick Trim
+                </h3>
+                <p className="text-xs text-zinc-400 truncate mt-0.5" title={trimTarget.filename}>
+                  {trimTarget.filename} ({formatDuration(trimTarget.duration_seconds)})
+                </p>
+              </div>
+              <button
+                onClick={() => !isTrimming && setTrimTarget(null)}
+                className="text-zinc-400 hover:text-white text-sm px-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <div className="flex justify-between mb-1 text-zinc-300">
+                  <span>Start Time</span>
+                  <span className="font-mono tabular-nums text-white">
+                    {formatDuration(trimStart)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0.5, trimTarget.duration_seconds - 0.2)}
+                  step={0.1}
+                  value={trimStart}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setTrimStart(Math.min(v, trimEnd - 0.2));
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between mb-1 text-zinc-300">
+                  <span>End Time</span>
+                  <span className="font-mono tabular-nums text-white">
+                    {formatDuration(trimEnd)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={Math.max(0.5, trimTarget.duration_seconds)}
+                  step={0.1}
+                  value={trimEnd}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setTrimEnd(Math.max(v, trimStart + 0.2));
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div className="px-3 py-2 rounded-lg bg-[#111114] border border-[#242429] flex items-center justify-between">
+                <span className="text-zinc-400">New Clip Length</span>
+                <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                  {formatDuration(Math.max(0, trimEnd - trimStart))}
+                </span>
+              </div>
+
+              <p className="text-[11px] text-zinc-500">
+                Lossless cut — original file stays untouched and all separate audio tracks are preserved.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                disabled={isTrimming}
+                onClick={() => setTrimTarget(null)}
+                className="btn-ghost px-3.5 py-2 rounded-lg text-xs font-medium disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={isTrimming || trimEnd <= trimStart + 0.1}
+                onClick={async () => {
+                  setIsTrimming(true);
+                  try {
+                    const saved = await api.trimRecording(
+                      trimTarget.id,
+                      trimStart,
+                      trimEnd
+                    );
+                    const updated = await api.getRecordings();
+                    setRecordings(updated);
+                    setSelectedForExport(saved);
+                    setTrimTarget(null);
+                    setBanner({
+                      type: "success",
+                      text: `Trimmed copy saved: ${saved.filename} (${formatDuration(saved.duration_seconds)})`,
+                    });
+                  } catch (err: any) {
+                    setBanner({ type: "error", text: String(err) });
+                  } finally {
+                    setIsTrimming(false);
+                  }
+                }}
+                className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50"
+              >
+                {isTrimming ? "Trimming..." : "Save Trimmed Copy"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* In-App Custom Region Selector Overlay */}
       {showRegionOverlay && (
