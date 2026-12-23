@@ -37,10 +37,7 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let storage = StorageManager::new();
-        let settings = storage.load_settings();
-        if settings.auto_clean_temp_files {
-            let _ = storage.clean_temp_files();
-        }
+        let _settings = storage.load_settings();
         Self {
             storage,
             coordinator: RecordingCoordinator::new(),
@@ -625,6 +622,119 @@ pub async fn clean_temp_files(state: State<'_, AppState>) -> Result<u64, String>
         );
     }
     state.storage.clean_temp_files()
+}
+
+#[tauri::command]
+pub async fn check_recoverable_recordings() -> Result<Vec<String>, String> {
+    let dir = crate::storage::temp_work_dir();
+    let mut ids = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if let Some(rest) = name.strip_prefix("rec_") {
+                    if let Some(id) = rest.strip_suffix("_video.mp4") {
+                        if let Ok(meta) = std::fs::metadata(&path) {
+                            if meta.is_file() && meta.len() > 64 * 1024 {
+                                ids.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
+#[tauri::command]
+pub async fn recover_recording(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<RecordingItem, String> {
+    if state.coordinator.is_active() {
+        return Err("Stop the active recording before recovering an old session.".to_string());
+    }
+    let dir = crate::storage::temp_work_dir();
+    let vid_path = dir.join(format!("rec_{}_video.mp4", session_id));
+    if !vid_path.is_file() {
+        return Err("Recoverable video file was not found.".to_string());
+    }
+    let sys_path = dir.join(format!("rec_{}_sys.wav", session_id));
+    let mic_path = dir.join(format!("rec_{}_mic.wav", session_id));
+    let mixed_path = dir.join(format!("rec_{}_audio.wav", session_id));
+
+    let mut tracks: Vec<(PathBuf, String)> = Vec::new();
+    let has_sys = sys_path.is_file();
+    let has_mic = mic_path.is_file();
+    let has_separate = has_sys && has_mic;
+    if has_separate {
+        tracks.push((sys_path.clone(), "System Audio".to_string()));
+        tracks.push((mic_path.clone(), "Microphone".to_string()));
+    } else if mixed_path.is_file() {
+        tracks.push((mixed_path.clone(), "Audio".to_string()));
+    }
+
+    let settings = state.storage.load_settings();
+    let out_dir = PathBuf::from(&settings.output_directory);
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("Cannot access output folder: {}", e))?;
+    let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S");
+    let filename = format!("Recora_Recovered_{}.mp4", stamp);
+    let out_path = out_dir.join(&filename);
+
+    let size = crate::encoding::finalize_recording_mux_tracks(
+        &vid_path,
+        &tracks,
+        &out_path,
+        settings.audio_bitrate_kbps,
+    )?;
+
+    let _ = std::fs::remove_file(&vid_path);
+    let _ = std::fs::remove_file(&sys_path);
+    let _ = std::fs::remove_file(&mic_path);
+    let _ = std::fs::remove_file(&mixed_path);
+
+    let item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        thumbnail_data_url: None,
+        created_at: chrono::Utc::now(),
+        duration_seconds: 1.0,
+        width: 0,
+        height: 0,
+        fps: settings.default_fps,
+        file_size_bytes: size,
+        codec: "H.264".to_string(),
+        encoder_used: "Recovered".to_string(),
+        container: "MP4".to_string(),
+        audio_mode: if has_separate {
+            "System + Mic (Separate Tracks)".to_string()
+        } else if !tracks.is_empty() {
+            "Recovered Audio".to_string()
+        } else {
+            "No Audio".to_string()
+        },
+        has_system_audio: has_sys || !tracks.is_empty(),
+        has_mic_audio: has_mic,
+        has_separate_audio_tracks: has_separate,
+        capture_mode: "Recovered".to_string(),
+        source_name: "Crash Recovery".to_string(),
+        is_lossless: false,
+    };
+
+    state.storage.add_recording(item.clone())?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn discard_recoverable_recording(session_id: String) -> Result<(), String> {
+    let dir = crate::storage::temp_work_dir();
+    for suffix in ["_video.mp4", "_sys.wav", "_mic.wav", "_audio.wav"] {
+        let _ = std::fs::remove_file(dir.join(format!("rec_{}{}", session_id, suffix)));
+    }
+    Ok(())
 }
 
 #[tauri::command]

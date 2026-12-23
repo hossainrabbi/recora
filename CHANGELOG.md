@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.12.0] - 2026-12-23
+
+### Added
+- **Crash Recovery (`src-tauri/src/commands/mod.rs`, `src/App.tsx`)**:
+  - Startup no longer wipes orphaned `rec_*_video.mp4` temp streams automatically.
+  - Detects interrupted recordings on launch and presents a one-click **Recover** / **Discard** banner that remuxes the video and matching audio tracks into a playable MP4 in your recordings library.
+
+---
+
 ## [1.11.0] - 2026-12-23
 
 ### Added

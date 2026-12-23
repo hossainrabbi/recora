@@ -95,6 +95,12 @@ export const api = {
   saveSettings: (settings: AppSettings) =>
     tauriInvoke<AppSettings>("save_settings", { settings }),
   cleanTempFiles: () => tauriInvoke<number>("clean_temp_files"),
+  checkRecoverableRecordings: () =>
+    tauriInvoke<string[]>("check_recoverable_recordings"),
+  recoverRecording: (sessionId: string) =>
+    tauriInvoke<RecordingItem>("recover_recording", { sessionId }),
+  discardRecoverableRecording: (sessionId: string) =>
+    tauriInvoke<void>("discard_recoverable_recording", { sessionId }),
   startExport: (request: ExportRequest) =>
     tauriInvoke<string>("start_export", { request }),
   cancelExport: () => tauriInvoke<void>("cancel_export"),
