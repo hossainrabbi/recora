@@ -2204,6 +2204,21 @@ export const App: React.FC = () => {
                 <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
+                    checked={settings.show_recording_indicator ?? true}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        show_recording_indicator: e.target.checked,
+                      })
+                    }
+                    className="rounded accent-blue-500"
+                  />
+                  <span>Show floating mini control bar while recording (excluded from video)</span>
+                </label>
+
+                <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
                     checked={settings.minimize_on_record}
                     onChange={(e) =>
                       setSettings({

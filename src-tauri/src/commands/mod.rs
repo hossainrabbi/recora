@@ -271,6 +271,15 @@ pub async fn start_recording(
         }
     }
 
+    if settings.show_recording_indicator {
+        let app_clone = app.clone();
+        let exclude = settings.exclude_indicator_from_capture;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            spawn_indicator_window(&app_clone, exclude);
+        });
+    }
+
     let _ = app.emit("recording-state-changed", &status);
     Ok(status)
 }
@@ -891,6 +900,33 @@ pub async fn close_region_selector_overlay(app: AppHandle) -> Result<(), String>
         let _ = main_win.set_focus();
     }
     Ok(())
+}
+
+pub fn spawn_indicator_window(app: &AppHandle, exclude_from_capture: bool) {
+    if app.get_webview_window("recording-indicator").is_some() {
+        return;
+    }
+    let url = tauri::WebviewUrl::App("index.html?window=recording-indicator".into());
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(app, "recording-indicator", url)
+        .title("Recora Controls")
+        .inner_size(340.0, 44.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .position(24.0, 24.0)
+        .build()
+    {
+        #[cfg(windows)]
+        if exclude_from_capture {
+            if let Ok(hwnd) = win.hwnd() {
+                let _ = set_window_excluded_from_capture(hwnd.0 as isize, true);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = exclude_from_capture;
+    }
 }
 
 pub fn close_indicator_window(app: &AppHandle) {

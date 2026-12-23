@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.18.0] - 2026-12-23
+
+### Added
+- **Floating Mini Control Bar (`src-tauri/src/commands/mod.rs`, `src/components/RecordingIndicatorOverlay.tsx`)**:
+  - Automatically displays a sleek, draggable, always-on-top mini control pill during recording (excluded from the captured video via `WDA_EXCLUDEFROMCAPTURE`).
+  - Features live elapsed timer, PC audio meter, live **Mic mute/unmute**, **Pause / Resume**, and **Stop & Save**.
+  - Added a **Show floating mini control bar while recording** toggle inside **Settings**.
+
+---
+
 ## [1.17.0] - 2026-12-23
 
 ### Added
