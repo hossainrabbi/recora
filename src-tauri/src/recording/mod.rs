@@ -510,18 +510,20 @@ impl RecordingCoordinator {
         }
 
         // Mux video and audio track(s) into final MP4 container and verify
-        let final_size = finalize_recording_mux_tracks(
+        let mux_result = finalize_recording_mux_tracks(
             &sess.temp_video_path,
             &finalized_audio_tracks,
             &sess.final_output_path,
             sess.config.audio_bitrate_kbps,
-        )?;
+        );
 
-        // Clean up temporary streams
+        // Always clean up temporary streams regardless of mux outcome
         let _ = fs::remove_file(&sess.temp_video_path);
         for ap in &sess.temp_audio_paths {
             let _ = fs::remove_file(ap);
         }
+
+        let final_size = mux_result?;
 
         let filename = sess
             .final_output_path

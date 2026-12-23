@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   Video,
@@ -254,37 +254,66 @@ export const App: React.FC = () => {
     return () => clearInterval(timer);
   }, [recStatus.state]);
 
-  // Listen to backend Tauri events
+  // Keep latest callbacks/state in refs so Tauri event listeners only register once
+  const selectedMonitorRef = useRef<number | null>(null);
+  const startRecordingRef = useRef<() => Promise<void>>(async () => {});
+  const stopRecordingRef = useRef<() => Promise<void>>(async () => {});
+  selectedMonitorRef.current = selectedMonitorHandle;
+
+  // Listen to backend Tauri events (registered once to prevent churn/duplicate triggers)
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       return;
     }
-    const unlistenPromises = [
+    let disposed = false;
+    const unlistenFns: Array<() => void> = [];
+
+    const register = (promise: Promise<() => void>) => {
+      promise
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenFns.push(unlisten);
+          }
+        })
+        .catch(() => {});
+    };
+
+    register(
       listen<number | null>("open-inapp-region-selector", () => {
         setShowRegionOverlay(true);
-      }),
+      })
+    );
+    register(
       listen<RegionRect>("region-selected", (ev) => {
         setShowRegionOverlay(false);
         setRegion(ev.payload);
         setMode("region");
         api
-          .getSourcePreview("region", selectedMonitorHandle, null, ev.payload)
+          .getSourcePreview("region", selectedMonitorRef.current, null, ev.payload)
           .then(setPreviewDataUrl)
           .catch(() => {});
         setBanner({
           type: "info",
           text: `Selected area: ${ev.payload.width} × ${ev.payload.height} px`,
         });
-      }),
+      })
+    );
+    register(
       listen<ExportProgressEvent>("export-progress", (ev) => {
         setExportProgress(ev.payload);
         if (ev.payload.status === "completed") {
           api.getRecordings().then(setRecordings).catch(() => {});
         }
-      }),
+      })
+    );
+    register(
       listen<RecordingStatus>("recording-state-changed", (ev) => {
         setRecStatus(ev.payload);
-      }),
+      })
+    );
+    register(
       listen<RecordingItem>("recording-finished", (ev) => {
         setSelectedForExport(ev.payload);
         api.getRecordings().then(setRecordings).catch(() => {});
@@ -292,7 +321,9 @@ export const App: React.FC = () => {
           type: "success",
           text: `Video saved: ${ev.payload.filename} (${formatBytes(ev.payload.file_size_bytes)})`,
         });
-      }),
+      })
+    );
+    register(
       listen<{ recording: RecordingItem; reason: string }>(
         "recording-auto-stopped",
         (ev) => {
@@ -303,14 +334,16 @@ export const App: React.FC = () => {
             text: `${ev.payload.reason} Saved as ${ev.payload.recording.filename}.`,
           });
         }
-      ),
+      )
+    );
+    register(
       listen<string>("global-shortcut-triggered", async (ev) => {
         if (ev.payload === "start_stop") {
           const current = await api.getRecordingStatus();
           if (current.state === "recording" || current.state === "paused") {
-            handleStopRecording();
+            stopRecordingRef.current();
           } else if (current.state === "idle") {
-            handleStartRecording();
+            startRecordingRef.current();
           }
         } else if (ev.payload === "pause_resume") {
           const current = await api.getRecordingStatus();
@@ -322,13 +355,14 @@ export const App: React.FC = () => {
             setRecStatus(st);
           }
         }
-      }),
-    ];
+      })
+    );
 
     return () => {
-      unlistenPromises.forEach((p) => p.then((unlisten) => unlisten()));
+      disposed = true;
+      unlistenFns.forEach((fn) => fn());
     };
-  });
+  }, []);
 
   // Simple helpers to toggle System Audio and Microphone independently
   const isSystemAudioEnabled =
@@ -429,6 +463,9 @@ export const App: React.FC = () => {
       setIsStopping(false);
     }
   };
+
+  startRecordingRef.current = handleStartRecording;
+  stopRecordingRef.current = handleStopRecording;
 
   const handleVolumeChange = async (newSysVol: number, newMicVol: number) => {
     setSysVolume(newSysVol);
@@ -1250,6 +1287,26 @@ export const App: React.FC = () => {
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
                 >
                   Record a Video
+                </button>
+              </div>
+            ) : recordings.filter((r) =>
+                !searchQuery.trim()
+                  ? true
+                  : r.filename.toLowerCase().includes(searchQuery.trim().toLowerCase())
+              ).length === 0 ? (
+              <div className="flex-1 glass-panel rounded-2xl flex flex-col items-center justify-center p-12 text-center">
+                <Film className="w-10 h-10 text-slate-600 mb-3" />
+                <h3 className="text-sm font-semibold text-slate-200">
+                  No matching videos
+                </h3>
+                <p className="text-xs text-slate-400 mt-1 mb-4">
+                  No recordings match "{searchQuery}".
+                </p>
+                <button
+                  onClick={() => setSearchQuery("")}
+                  className="px-4 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 text-xs font-medium"
+                >
+                  Clear Search
                 </button>
               </div>
             ) : (

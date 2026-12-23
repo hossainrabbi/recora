@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.1] - 2026-12-23
+
+### Fixed
+- **Event Listener Leak & Duplicate Shortcut Trigger (`src/App.tsx`)**: Fixed the Tauri event listener `useEffect` that was missing its `[]` dependency array (causing all 7 listeners to tear down and re-register every 180ms during recording). Listeners now register once using refs and safely unsubscribe on unmount.
+- **Temporary File Cleanup on Mux Error (`src-tauri/src/recording/mod.rs`)**: Ensured temporary video and audio WAV files are always removed even if FFmpeg muxing fails.
+- **Videos Library Empty Search State (`src/App.tsx`)**: Added a clean empty-state message with a **Clear Search** button when a search query matches no videos.
+
+---
+
 ## [1.6.0] - 2026-12-23
 
 ### Changed
