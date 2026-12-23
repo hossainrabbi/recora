@@ -27,6 +27,7 @@ import {
   ChevronDown,
   ChevronUp,
   Scissors,
+  Camera,
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -151,6 +152,8 @@ export const App: React.FC = () => {
   const [countdownSeconds, setCountdownSeconds] = useState<number>(0);
   const [autoStopMinutes, setAutoStopMinutes] = useState<number>(0);
   const [micNoiseSuppression, setMicNoiseSuppression] = useState<boolean>(false);
+  const [normalizeAudio, setNormalizeAudio] = useState<boolean>(false);
+  const [isTakingShot, setIsTakingShot] = useState<boolean>(false);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [recoverableIds, setRecoverableIds] = useState<string[]>([]);
   const [isRecovering, setIsRecovering] = useState<boolean>(false);
@@ -183,6 +186,7 @@ export const App: React.FC = () => {
       setAudioMode(ov.settings.default_audio_mode);
       setSeparateAudioTracks(ov.settings.separate_audio_tracks ?? true);
       setMicNoiseSuppression(ov.settings.mic_noise_suppression ?? false);
+      setNormalizeAudio(ov.settings.normalize_audio ?? false);
       setCountdownSeconds(ov.settings.countdown_seconds ?? 0);
       setAutoStopMinutes(ov.settings.auto_stop_minutes ?? 0);
       setMicDeviceId(ov.settings.preferred_mic_device_id);
@@ -453,6 +457,7 @@ export const App: React.FC = () => {
         audio_mode: audioMode,
         separate_audio_tracks: separateAudioTracks,
         mic_noise_suppression: micNoiseSuppression,
+        normalize_audio: normalizeAudio,
         filename_pattern: settings?.filename_pattern || null,
         mic_device_id: micDeviceId,
         system_device_id: sysDeviceId,
@@ -787,7 +792,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.13.0
+            v1.14.0
           </div>
         </div>
       </aside>
@@ -1010,6 +1015,34 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <button
+                disabled={isTakingShot || isRecActive}
+                onClick={async () => {
+                  setIsTakingShot(true);
+                  try {
+                    const [savedPath, sz] = await api.takeScreenshot(
+                      mode,
+                      selectedMonitorHandle,
+                      selectedWindowHwnd,
+                      mode === "region" ? region : null
+                    );
+                    const name = savedPath.split(/[\\/]/).pop() || savedPath;
+                    setBanner({
+                      type: "success",
+                      text: `Screenshot saved: ${name} (${formatBytes(sz)})`,
+                    });
+                  } catch (err: any) {
+                    setBanner({ type: "error", text: String(err) });
+                  } finally {
+                    setIsTakingShot(false);
+                  }
+                }}
+                className="p-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-slate-700 text-slate-300 shrink-0 disabled:opacity-40"
+                title="Take instant screenshot"
+              >
+                <Camera className="w-3.5 h-3.5" />
+              </button>
 
               <button
                 onClick={handleRefreshSources}
@@ -1454,6 +1487,67 @@ export const App: React.FC = () => {
                         Mic noise suppression
                       </span>
                     </label>
+                    <label
+                      className="flex items-center gap-2 text-slate-300 cursor-pointer"
+                      title="Normalizes audio track loudness to YouTube/podcast standard (-16 LUFS) using FFmpeg loudnorm."
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={isRecActive || !(isMicEnabled || isSystemAudioEnabled)}
+                        checked={normalizeAudio}
+                        onChange={(e) => setNormalizeAudio(e.target.checked)}
+                        className="rounded accent-emerald-500 disabled:opacity-50"
+                      />
+                      <span>Auto loudness (loudnorm)</span>
+                    </label>
+                    <div className="pt-1.5 flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        disabled={isRecActive}
+                        onClick={() => {
+                          setResolution("1080p");
+                          setFps(60);
+                          setQualityPreset("high");
+                          setAudioMode("system_and_mic");
+                          setSeparateAudioTracks(true);
+                          setBanner({ type: "info", text: "Preset applied: YouTube 1080p60" });
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#1f1f26] hover:bg-[#2a2a33] border border-[#30303a] text-[10px] text-zinc-200 disabled:opacity-40"
+                      >
+                        YouTube 1080p60
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRecActive}
+                        onClick={() => {
+                          setResolution("source");
+                          setFps(30);
+                          setQualityPreset("balanced");
+                          setAudioMode("system_and_mic");
+                          setSeparateAudioTracks(true);
+                          setMicNoiseSuppression(true);
+                          setNormalizeAudio(true);
+                          setCountdownSeconds(3);
+                          setBanner({ type: "info", text: "Preset applied: Tutorial + Clear Voice" });
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#1f1f26] hover:bg-[#2a2a33] border border-[#30303a] text-[10px] text-zinc-200 disabled:opacity-40"
+                      >
+                        Tutorial + Voice
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRecActive}
+                        onClick={() => {
+                          setResolution("720p");
+                          setFps(30);
+                          setQualityPreset("compact");
+                          setBanner({ type: "info", text: "Preset applied: Compact 720p" });
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#1f1f26] hover:bg-[#2a2a33] border border-[#30303a] text-[10px] text-zinc-200 disabled:opacity-40"
+                      >
+                        Compact 720p
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1956,7 +2050,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.13.0</span>
+                  <span>Recora v1.14.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available

@@ -75,6 +75,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub mic_noise_suppression: bool,
     #[serde(default)]
+    pub normalize_audio: bool,
+    #[serde(default)]
     pub countdown_seconds: u32,
     #[serde(default)]
     pub auto_stop_minutes: u32,
@@ -108,6 +110,7 @@ impl Default for AppSettings {
             default_audio_mode: AudioMode::SystemAndMic,
             separate_audio_tracks: true,
             mic_noise_suppression: false,
+            normalize_audio: false,
             countdown_seconds: 0,
             auto_stop_minutes: 0,
             preferred_mic_device_id: None,

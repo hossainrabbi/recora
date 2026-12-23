@@ -87,6 +87,7 @@ export interface AppSettings {
   default_audio_mode: AudioMode;
   separate_audio_tracks: boolean;
   mic_noise_suppression?: boolean;
+  normalize_audio?: boolean;
   countdown_seconds?: number;
   auto_stop_minutes?: number;
   preferred_mic_device_id: string | null;
@@ -162,6 +163,7 @@ export interface StartRecordingConfig {
   audio_mode: AudioMode;
   separate_audio_tracks: boolean;
   mic_noise_suppression?: boolean;
+  normalize_audio?: boolean;
   filename_pattern?: string | null;
   mic_device_id: string | null;
   system_device_id: string | null;

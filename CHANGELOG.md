@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.14.0] - 2026-12-23
+
+### Added
+- **System Tray Icon (`src-tauri/src/lib.rs`, `src-tauri/Cargo.toml`)**:
+  - Enabled Tauri `tray-icon` with quick menu actions: **Show Recora**, **Start / Stop Recording (F9)**, **Pause / Resume (F10)**, **Open Videos Folder**, and **Quit Recora**. Left-clicking the tray icon restores and focuses Recora.
+- **Instant Screenshot Capture (`src-tauri/src/commands/mod.rs`, `src/App.tsx`)**:
+  - Added a one-click **Camera** icon next to Refresh in the source toolbar that captures your active screen/window/area (excluding Recora itself) and saves it straight to your output folder.
+- **Audio Auto-Loudness Normalizer (`src-tauri/src/encoding/mod.rs`, `src/App.tsx`)**:
+  - Added an **Auto loudness (loudnorm)** toggle that applies FFmpeg `loudnorm=I=-16:TP=-1.5:LRA=11` broadcast loudness normalization (can be combined with Mic noise suppression).
+- **One-Click Recording Profiles (`src/App.tsx`)**:
+  - Added quick preset buttons inside **Options**: **YouTube 1080p60**, **Tutorial + Voice**, and **Compact 720p**.
+
+---
+
 ## [1.13.0] - 2026-12-23
 
 ### Added

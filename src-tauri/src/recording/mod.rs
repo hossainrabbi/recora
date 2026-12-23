@@ -42,6 +42,8 @@ pub struct StartRecordingConfig {
     #[serde(default)]
     pub mic_noise_suppression: bool,
     #[serde(default)]
+    pub normalize_audio: bool,
+    #[serde(default)]
     pub filename_pattern: Option<String>,
     pub mic_device_id: Option<String>,
     pub system_device_id: Option<String>,
@@ -555,6 +557,7 @@ impl RecordingCoordinator {
             &sess.final_output_path,
             sess.config.audio_bitrate_kbps,
             sess.config.mic_noise_suppression,
+            sess.config.normalize_audio,
         );
 
         // Always clean up temporary streams regardless of mux outcome

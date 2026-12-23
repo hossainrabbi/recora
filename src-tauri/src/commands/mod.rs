@@ -187,6 +187,58 @@ pub async fn get_source_preview(
 }
 
 #[tauri::command]
+pub async fn take_screenshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: String,
+    monitor_handle: Option<isize>,
+    window_hwnd: Option<isize>,
+    region: Option<RegionRect>,
+) -> Result<(String, u64), String> {
+    use base64::{engine::general_purpose, Engine as _};
+
+    let mut main_hwnd_val: Option<isize> = None;
+    #[cfg(windows)]
+    if mode != "window" {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if let Ok(hwnd) = main_win.hwnd() {
+                main_hwnd_val = Some(hwnd.0 as isize);
+                let _ = set_window_excluded_from_capture(hwnd.0 as isize, true);
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = &app;
+
+    let data_url = capture_source_preview(&mode, monitor_handle, window_hwnd, region);
+
+    if let Some(h) = main_hwnd_val {
+        let _ = set_window_excluded_from_capture(h, false);
+    }
+
+    let url = data_url?;
+    let b64 = url
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(url.as_str());
+    let jpg_bytes = general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("Failed decoding screenshot image: {}", e))?;
+
+    let settings = state.storage.load_settings();
+    let out_dir = PathBuf::from(&settings.output_directory);
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("Cannot create output directory: {}", e))?;
+    let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S");
+    let out_path = out_dir.join(format!("Recora_Shot_{}.jpg", stamp));
+    std::fs::write(&out_path, &jpg_bytes)
+        .map_err(|e| format!("Failed saving screenshot: {}", e))?;
+
+    Ok((out_path.to_string_lossy().to_string(), jpg_bytes.len() as u64))
+}
+
+#[tauri::command]
 pub async fn sample_audio_levels(
     mic_device_id: Option<String>,
     sys_device_id: Option<String>,

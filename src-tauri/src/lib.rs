@@ -17,6 +17,7 @@ pub fn run() {
         .manage(AppState::new())
         .setup(|app| {
             let handle = app.handle().clone();
+            let _ = setup_system_tray(app);
             spawn_global_shortcut_listener(handle.clone());
             spawn_taskbar_badge_updater(handle);
             Ok(())
@@ -47,6 +48,7 @@ pub fn run() {
             commands::refresh_capture_sources,
             commands::get_audio_devices,
             commands::get_source_preview,
+            commands::take_screenshot,
             commands::sample_audio_levels,
             commands::start_recording,
             commands::pause_recording,
@@ -170,6 +172,101 @@ fn ensure_clean_single_instance() {
             }
         }
     }
+}
+
+fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show_i = MenuItem::with_id(app, "show", "Show Recora", true, None::<&str>)?;
+    let rec_i = MenuItem::with_id(
+        app,
+        "toggle_record",
+        "Start / Stop Recording (F9)",
+        true,
+        None::<&str>,
+    )?;
+    let pause_i = MenuItem::with_id(
+        app,
+        "toggle_pause",
+        "Pause / Resume (F10)",
+        true,
+        None::<&str>,
+    )?;
+    let folder_i = MenuItem::with_id(
+        app,
+        "open_folder",
+        "Open Videos Folder",
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_i = MenuItem::with_id(app, "quit", "Quit Recora", true, None::<&str>)?;
+
+    let menu = Menu::with_items(app, &[&show_i, &rec_i, &pause_i, &folder_i, &sep, &quit_i])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("Recora — Screen Recorder")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+            "toggle_record" => {
+                let _ = app.emit("global-shortcut-triggered", "start_stop");
+            }
+            "toggle_pause" => {
+                let _ = app.emit("global-shortcut-triggered", "pause_resume");
+            }
+            "open_folder" => {
+                let dir = app.state::<AppState>().storage.load_settings().output_directory;
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = std::process::Command::new("open").arg(dir).spawn();
+                }
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                {
+                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                }
+            }
+            "quit" => {
+                let state = app.state::<AppState>();
+                state.coordinator.shutdown_and_save(&state.storage);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    let _tray = builder.build(app)?;
+    Ok(())
 }
 
 fn spawn_taskbar_badge_updater(app: AppHandle) {
@@ -425,6 +522,7 @@ mod tests {
             audio_mode: AudioMode::SystemAndMic,
             separate_audio_tracks: true,
             mic_noise_suppression: false,
+            normalize_audio: false,
             filename_pattern: None,
             mic_device_id: None,
             system_device_id: None,
@@ -532,6 +630,7 @@ mod tests {
             audio_mode: AudioMode::None,
             separate_audio_tracks: false,
             mic_noise_suppression: false,
+            normalize_audio: false,
             filename_pattern: None,
             mic_device_id: None,
             system_device_id: None,
@@ -582,6 +681,7 @@ mod tests {
             audio_mode: AudioMode::None,
             separate_audio_tracks: false,
             mic_noise_suppression: false,
+            normalize_audio: false,
             filename_pattern: None,
             mic_device_id: None,
             system_device_id: None,

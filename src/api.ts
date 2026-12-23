@@ -44,6 +44,18 @@ export const api = {
       windowHwnd,
       region,
     }),
+  takeScreenshot: (
+    mode: string,
+    monitorHandle: number | null,
+    windowHwnd: number | null,
+    region: RegionRect | null
+  ) =>
+    tauriInvoke<[string, number]>("take_screenshot", {
+      mode,
+      monitorHandle,
+      windowHwnd,
+      region,
+    }),
   sampleAudioLevels: (
     micDeviceId: string | null,
     sysDeviceId: string | null,

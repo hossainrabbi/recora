@@ -640,18 +640,20 @@ pub fn finalize_recording_mux_tracks(
         final_output_path,
         audio_bitrate_kbps,
         false,
+        false,
     )
 }
 
 /// Muxes the encoded video stream and one or more synchronized WAV audio tracks into the final
 /// MP4/MKV file, optionally applying FFmpeg voice noise suppression (`highpass + afftdn`) to the
-/// Microphone track only.
+/// Microphone track and/or broadcast loudness normalization (`loudnorm`).
 pub fn finalize_recording_mux_tracks_ext(
     temp_video_path: &Path,
     audio_tracks: &[(PathBuf, String)],
     final_output_path: &Path,
     audio_bitrate_kbps: u32,
     mic_noise_suppression: bool,
+    normalize_audio: bool,
 ) -> Result<u64, String> {
     let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found during finalization.")?;
 
@@ -696,11 +698,15 @@ pub fn finalize_recording_mux_tracks_ext(
                 format!("-disposition:a:{}", idx),
                 if idx == 0 { "default".into() } else { "0".into() },
             ]);
+            let mut filters: Vec<&str> = Vec::new();
             if mic_noise_suppression && title.eq_ignore_ascii_case("Microphone") {
-                args.extend([
-                    format!("-filter:a:{}", idx),
-                    "highpass=f=80,afftdn=nf=-25".into(),
-                ]);
+                filters.push("highpass=f=80,afftdn=nf=-25");
+            }
+            if normalize_audio {
+                filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
+            }
+            if !filters.is_empty() {
+                args.extend([format!("-filter:a:{}", idx), filters.join(",")]);
             }
         }
 
