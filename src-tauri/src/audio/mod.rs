@@ -12,14 +12,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use windows::{
-    core::{implement, Interface, PCWSTR, PROPVARIANT},
+    core::{Interface, GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, PROPVARIANT},
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
             eCapture, eCommunications, eConsole, eMultimedia, eRender,
             ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
             IActivateAudioInterfaceCompletionHandler,
-            IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
+            IActivateAudioInterfaceCompletionHandler_Vtbl, IAudioCaptureClient, IAudioClient,
             IAudioRenderClient, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
             MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -957,52 +957,132 @@ fn clear_disconnect_warning(warning: &Mutex<Option<String>>, label: &str) {
 }
 
 #[cfg(windows)]
-#[implement(IActivateAudioInterfaceCompletionHandler)]
-struct ProcessLoopbackCompletionHandler {
+#[repr(C)]
+struct RawProcessLoopbackHandler {
+    vtable: &'static IActivateAudioInterfaceCompletionHandler_Vtbl,
+    ref_count: AtomicU32,
     tx: crossbeam_channel::Sender<Result<IAudioClient, String>>,
 }
 
 #[cfg(windows)]
-impl IActivateAudioInterfaceCompletionHandler_Impl for ProcessLoopbackCompletionHandler_Impl {
-    fn ActivateCompleted(
-        &self,
-        activate_operation: Option<&IActivateAudioInterfaceAsyncOperation>,
-    ) -> windows::core::Result<()> {
-        let Some(op) = activate_operation else {
-            let _ = self
-                .tx
-                .send(Err("Audio activation operation was null.".to_string()));
-            return Ok(());
-        };
-        unsafe {
-            let mut activate_hr = windows::core::HRESULT(0);
-            let mut activated_unknown: Option<windows::core::IUnknown> = None;
-            let res = op.GetActivateResult(&mut activate_hr, &mut activated_unknown);
-            if let Err(e) = res {
-                let _ = self
-                    .tx
-                    .send(Err(format!("GetActivateResult failed: {}", e)));
-                return Ok(());
-            }
-            if activate_hr.is_err() {
-                let _ = self.tx.send(Err(format!(
-                    "Process loopback activation failed: {:?}",
-                    activate_hr
-                )));
-                return Ok(());
-            }
-            match activated_unknown.and_then(|u| u.cast::<IAudioClient>().ok()) {
-                Some(client) => {
-                    let _ = self.tx.send(Ok(client));
-                }
-                None => {
-                    let _ = self
-                        .tx
-                        .send(Err("Activated interface was not IAudioClient.".to_string()));
-                }
-            }
+const IAGILE_OBJECT_IID: GUID = GUID::from_u128(0x94ea2b94_e9cc_49e0_c0ff_ee64ca8f5b90);
+
+#[cfg(windows)]
+unsafe extern "system" fn pl_query_interface(
+    this: *mut core::ffi::c_void,
+    riid: *const GUID,
+    ppv: *mut *mut core::ffi::c_void,
+) -> HRESULT {
+    if ppv.is_null() || riid.is_null() {
+        return HRESULT(0x80004003u32 as i32); // E_POINTER
+    }
+    let iid = *riid;
+    if iid == IUnknown::IID
+        || iid == IActivateAudioInterfaceCompletionHandler::IID
+        || iid == IAGILE_OBJECT_IID
+    {
+        pl_add_ref(this);
+        *ppv = this;
+        HRESULT(0) // S_OK
+    } else {
+        *ppv = core::ptr::null_mut();
+        HRESULT(0x80004002u32 as i32) // E_NOINTERFACE
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn pl_add_ref(this: *mut core::ffi::c_void) -> u32 {
+    let h = &*(this as *const RawProcessLoopbackHandler);
+    h.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn pl_release(this: *mut core::ffi::c_void) -> u32 {
+    let h = &*(this as *const RawProcessLoopbackHandler);
+    let prev = h.ref_count.fetch_sub(1, Ordering::Release);
+    if prev == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this as *mut RawProcessLoopbackHandler));
+        0
+    } else {
+        prev - 1
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn pl_activate_completed(
+    this: *mut core::ffi::c_void,
+    activate_operation: *mut core::ffi::c_void,
+) -> HRESULT {
+    let h = &*(this as *const RawProcessLoopbackHandler);
+    if activate_operation.is_null() {
+        let _ = h
+            .tx
+            .send(Err("Audio activation operation was null.".to_string()));
+        return HRESULT(0);
+    }
+    let op = IActivateAudioInterfaceAsyncOperation::from_raw_borrowed(&activate_operation);
+    let Some(op) = op else {
+        let _ = h
+            .tx
+            .send(Err("Invalid activation operation handle.".to_string()));
+        return HRESULT(0);
+    };
+
+    let mut activate_hr = HRESULT(0);
+    let mut activated_unknown: Option<IUnknown> = None;
+    if let Err(e) = op.GetActivateResult(&mut activate_hr, &mut activated_unknown) {
+        let _ = h
+            .tx
+            .send(Err(format!("GetActivateResult failed: {}", e)));
+        return HRESULT(0);
+    }
+    if activate_hr.is_err() {
+        let _ = h.tx.send(Err(format!(
+            "Process loopback activation failed: {:?}",
+            activate_hr
+        )));
+        return HRESULT(0);
+    }
+    match activated_unknown.and_then(|u| u.cast::<IAudioClient>().ok()) {
+        Some(client) => {
+            let _ = h.tx.send(Ok(client));
         }
-        Ok(())
+        None => {
+            let _ = h
+                .tx
+                .send(Err("Activated interface was not IAudioClient.".to_string()));
+        }
+    }
+    HRESULT(0)
+}
+
+#[cfg(windows)]
+static PROCESS_LOOPBACK_VTABLE: IActivateAudioInterfaceCompletionHandler_Vtbl =
+    IActivateAudioInterfaceCompletionHandler_Vtbl {
+        base__: IUnknown_Vtbl {
+            QueryInterface: pl_query_interface,
+            AddRef: pl_add_ref,
+            Release: pl_release,
+        },
+        ActivateCompleted: pl_activate_completed,
+    };
+
+#[cfg(windows)]
+impl RawProcessLoopbackHandler {
+    fn into_com(
+        tx: crossbeam_channel::Sender<Result<IAudioClient, String>>,
+    ) -> IActivateAudioInterfaceCompletionHandler {
+        let boxed = Box::new(Self {
+            vtable: &PROCESS_LOOPBACK_VTABLE,
+            ref_count: AtomicU32::new(1),
+            tx,
+        });
+        unsafe {
+            IActivateAudioInterfaceCompletionHandler::from_raw(
+                Box::into_raw(boxed) as *mut core::ffi::c_void,
+            )
+        }
     }
 }
 
@@ -1041,8 +1121,7 @@ unsafe fn activate_process_loopback_client(target_pid: u32) -> Result<IAudioClie
     };
 
     let (tx, rx) = crossbeam_channel::bounded::<Result<IAudioClient, String>>(1);
-    let handler: IActivateAudioInterfaceCompletionHandler =
-        ProcessLoopbackCompletionHandler { tx }.into();
+    let handler = RawProcessLoopbackHandler::into_com(tx);
 
     let prop_ptr = &raw_prop as *const RawBlobPropVariant as *const PROPVARIANT;
     let _op = ActivateAudioInterfaceAsync(
