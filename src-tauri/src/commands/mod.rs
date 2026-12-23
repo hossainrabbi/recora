@@ -960,3 +960,28 @@ pub async fn toggle_webcam_overlay(app: AppHandle, open: bool) -> Result<bool, S
         .map_err(|e| format!("Failed to open webcam overlay: {}", e))?;
     Ok(true)
 }
+
+#[tauri::command]
+pub async fn toggle_draw_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
+    if !open {
+        if let Some(win) = app.get_webview_window("screen-draw") {
+            let _ = win.close();
+        }
+        return Ok(false);
+    }
+    if app.get_webview_window("screen-draw").is_some() {
+        return Ok(true);
+    }
+    let url = tauri::WebviewUrl::App("index.html?window=screen-draw".into());
+    tauri::WebviewWindowBuilder::new(&app, "screen-draw", url)
+        .title("Recora Draw")
+        .fullscreen(true)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|e| format!("Failed to open drawing overlay: {}", e))?;
+    Ok(true)
+}

@@ -77,6 +77,7 @@ pub fn run() {
             commands::confirm_region_selection,
             commands::close_region_selector_overlay,
             commands::toggle_webcam_overlay,
+            commands::toggle_draw_overlay,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Recora");

@@ -5,6 +5,7 @@ import { App } from "./App";
 import { RegionSelectorOverlay } from "./components/RegionSelectorOverlay";
 import { RecordingIndicatorOverlay } from "./components/RecordingIndicatorOverlay";
 import { WebcamOverlay } from "./components/WebcamOverlay";
+import { ScreenDrawOverlay } from "./components/ScreenDrawOverlay";
 
 const params = new URLSearchParams(window.location.search);
 const windowType = params.get("window");
@@ -17,6 +18,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <RecordingIndicatorOverlay />
     ) : windowType === "webcam-overlay" ? (
       <WebcamOverlay />
+    ) : windowType === "screen-draw" ? (
+      <ScreenDrawOverlay />
     ) : (
       <App />
     )}
