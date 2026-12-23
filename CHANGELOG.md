@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.16.0] - 2026-12-23
+
+### Added
+- **YouTube Chapter Marker Export (`src/types.ts`, `src/App.tsx`)**:
+  - Added `formatYouTubeChapters()` (with unit tests) and a one-click **`Copy Chapters`** button in the post-recording banner whenever chapter markers were pinned with **Flag**. Automatically prepends `00:00 Start` for YouTube compatibility.
+- **Low Disk Space Warning & Free Space Display (`src/App.tsx`)**:
+  - Displays a proactive amber warning banner when less than `2.0 GB` of disk space remains in your recordings folder, and shows live free disk space inside **Settings → System Status**.
+
+---
+
 ## [1.15.0] - 2026-12-23
 
 ### Added

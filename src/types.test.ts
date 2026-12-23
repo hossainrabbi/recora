@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { formatBytes, formatDuration, isNewerVersion, UI_LABELS } from "./types";
+import {
+  formatBytes,
+  formatDuration,
+  formatYouTubeChapters,
+  isNewerVersion,
+  UI_LABELS,
+} from "./types";
 
 describe("Recora Formatting & Localization Utilities", () => {
   it("formats byte sizes accurately", () => {
@@ -25,5 +31,15 @@ describe("Recora Formatting & Localization Utilities", () => {
     expect(isNewerVersion("v2.0.0", "1.9.9")).toBe(true);
     expect(isNewerVersion("v1.15.0", "1.15.0")).toBe(false);
     expect(isNewerVersion("v1.14.9", "1.15.0")).toBe(false);
+  });
+
+  it("formats timestamped chapter markers for YouTube", () => {
+    expect(formatYouTubeChapters([])).toBe("");
+    expect(formatYouTubeChapters([84, 12, 12])).toBe(
+      "00:00 Start\n00:12 Chapter 1\n01:24 Chapter 2"
+    );
+    expect(formatYouTubeChapters([0, 3665])).toBe(
+      "00:00 Chapter 1\n01:01:05 Chapter 2"
+    );
   });
 });

@@ -42,6 +42,7 @@ import {
   ExportProgressEvent,
   formatBytes,
   formatDuration,
+  formatYouTubeChapters,
   isNewerVersion,
   MonitorInfo,
   PerformanceMetrics,
@@ -79,7 +80,7 @@ export const App: React.FC = () => {
   });
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [recordings, setRecordings] = useState<RecordingItem[]>([]);
-  const [, setPerformance] = useState<PerformanceMetrics>({
+  const [performance, setPerformance] = useState<PerformanceMetrics>({
     memory_usage_mb: 0,
     free_disk_gb: 0,
     is_recording: false,
@@ -894,6 +895,20 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {/* Low Disk Space Warning Banner */}
+        {performance.free_disk_gb > 0 && performance.free_disk_gb < 2.0 && (
+          <div className="mb-3 px-3.5 py-2 rounded-lg border bg-amber-950/40 border-amber-500/35 text-amber-100 text-xs flex items-center gap-2 shrink-0 animate-fade-in">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Low disk space: only{" "}
+              <strong className="font-mono tabular-nums">
+                {performance.free_disk_gb.toFixed(1)} GB
+              </strong>{" "}
+              free in your recordings folder.
+            </span>
+          </div>
+        )}
+
         {/* Crash Recovery Banner */}
         {recoverableIds.length > 0 && !isRecActive && (
           <div className="mb-3 px-3.5 py-2.5 rounded-lg border bg-amber-950/40 border-amber-500/35 text-amber-100 text-xs flex items-center justify-between gap-3 shrink-0 animate-fade-in">
@@ -982,6 +997,26 @@ export const App: React.FC = () => {
                   >
                     Compress / Export
                   </button>
+                  {markers.length > 0 && (
+                    <button
+                      onClick={async () => {
+                        const text = formatYouTubeChapters(markers);
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          setBanner({
+                            type: "info",
+                            text: `Copied ${markers.length} chapter marker${markers.length > 1 ? "s" : ""} for YouTube!`,
+                          });
+                        } catch {
+                          setBanner({ type: "info", text });
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium"
+                      title="Copy timestamped markers in YouTube chapter format"
+                    >
+                      Copy Chapters ({markers.length})
+                    </button>
+                  )}
                 </>
               )}
               <button
@@ -2215,6 +2250,20 @@ export const App: React.FC = () => {
                 </div>
                 <div className="text-[11px] text-slate-400">
                   Encoder: <span className="font-mono text-slate-300">{capabilities.recommended_h264}</span>
+                  {performance.free_disk_gb > 0 && (
+                    <>
+                      {" "}• Free disk:{" "}
+                      <span
+                        className={`font-mono tabular-nums ${
+                          performance.free_disk_gb < 2
+                            ? "text-amber-400 font-semibold"
+                            : "text-slate-300"
+                        }`}
+                      >
+                        {performance.free_disk_gb.toFixed(1)} GB
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">

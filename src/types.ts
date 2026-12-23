@@ -282,7 +282,7 @@ export const UI_LABELS: Record<
   },
 };
 
-export const APP_VERSION = "1.15.0";
+export const APP_VERSION = "1.16.0";
 
 export function isNewerVersion(latestTag: string, currentVersion: string): boolean {
   const clean = (v: string) =>
@@ -301,6 +301,33 @@ export function isNewerVersion(latestTag: string, currentVersion: string): boole
     if (av < bv) return false;
   }
   return false;
+}
+
+export function formatYouTubeChapters(markerSeconds: number[]): string {
+  const uniqueSorted = Array.from(
+    new Set(markerSeconds.map((s) => Math.max(0, Math.floor(s))))
+  ).sort((a, b) => a - b);
+
+  if (uniqueSorted.length === 0) return "";
+
+  const fmt = (total: number) => {
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  };
+
+  const lines: string[] = [];
+  if (uniqueSorted[0] !== 0) {
+    lines.push("00:00 Start");
+  }
+  uniqueSorted.forEach((sec, idx) => {
+    lines.push(`${fmt(sec)} Chapter ${idx + 1}`);
+  });
+  return lines.join("\n");
 }
 
 export function formatBytes(bytes: number): string {
