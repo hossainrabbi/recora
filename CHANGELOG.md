@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.0] - 2026-12-23
+
+### Added
+- **Live Taskbar Recording Count Badge (`src-tauri/src/lib.rs`)**:
+  - While recording, Recora now renders a live circular badge overlay directly on top of the app icon in the Windows taskbar (red while recording, amber while paused) showing the elapsed recording count (`0`–`59` seconds, `1m`–`59m`, `1h+`).
+  - Also updates native badge count (`set_badge_count`) on supported OSes and updates the window title (`● 00:12 — Recora` / `⏸ 00:12 — Recora`) for taskbar hover previews and Alt+Tab.
+  - Runs on a lightweight background Rust thread so the count continues updating smoothly even when Recora is minimized to the taskbar.
+
+---
+
 ## [1.1.1] - 2026-12-23
 
 ### Fixed
