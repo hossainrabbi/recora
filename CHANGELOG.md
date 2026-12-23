@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.11.0] - 2026-12-23
+
+### Added
+- **Recording Countdown (`3s` / `5s`) (`src/App.tsx`, `src-tauri/src/storage/mod.rs`)**:
+  - Optional countdown overlay with a **Cancel** button before recording begins.
+- **Auto-Stop Recording Timer (`5m` / `15m` / `30m` / `1h` / `2h`) (`src/App.tsx`, `src-tauri/src/storage/mod.rs`)**:
+  - Automatically stops and saves the recording once the configured duration limit is reached.
+
+---
+
 ## [1.10.0] - 2026-12-23
 
 ### Added

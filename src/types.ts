@@ -85,6 +85,8 @@ export interface AppSettings {
   default_resolution: string;
   default_audio_mode: AudioMode;
   separate_audio_tracks: boolean;
+  countdown_seconds?: number;
+  auto_stop_minutes?: number;
   preferred_mic_device_id: string | null;
   preferred_system_device_id: string | null;
   mic_volume: number;

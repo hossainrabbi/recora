@@ -148,6 +148,11 @@ export const App: React.FC = () => {
   const [trimStart, setTrimStart] = useState<number>(0);
   const [trimEnd, setTrimEnd] = useState<number>(0);
   const [isTrimming, setIsTrimming] = useState<boolean>(false);
+  const [countdownSeconds, setCountdownSeconds] = useState<number>(0);
+  const [autoStopMinutes, setAutoStopMinutes] = useState<number>(0);
+  const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+  const autoStopTriggeredRef = useRef<boolean>(false);
 
   // Notification banner
   const [banner, setBanner] = useState<{
@@ -174,6 +179,8 @@ export const App: React.FC = () => {
       setPreferHardware(ov.settings.prefer_hardware_encoder);
       setAudioMode(ov.settings.default_audio_mode);
       setSeparateAudioTracks(ov.settings.separate_audio_tracks ?? true);
+      setCountdownSeconds(ov.settings.countdown_seconds ?? 0);
+      setAutoStopMinutes(ov.settings.auto_stop_minutes ?? 0);
       setMicDeviceId(ov.settings.preferred_mic_device_id);
       setSysDeviceId(ov.settings.preferred_system_device_id);
       setMicVolume(ov.settings.mic_volume);
@@ -416,11 +423,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleStartRecording = async () => {
-    if (isStarting) return;
+  const beginActualRecording = async () => {
     setBanner(null);
     setMicMutedLive(false);
     setSysMutedLive(false);
+    autoStopTriggeredRef.current = false;
     setIsStarting(true);
     try {
       const targetWin = windows.find((w) => w.hwnd === selectedWindowHwnd);
@@ -451,6 +458,33 @@ export const App: React.FC = () => {
     } finally {
       setIsStarting(false);
     }
+  };
+
+  const cancelCountdown = () => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdownRemaining(null);
+  };
+
+  const handleStartRecording = async () => {
+    if (isStarting || countdownRemaining !== null) return;
+    if (countdownSeconds <= 0) {
+      await beginActualRecording();
+      return;
+    }
+    let left = countdownSeconds;
+    setCountdownRemaining(left);
+    countdownTimerRef.current = window.setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        cancelCountdown();
+        void beginActualRecording();
+      } else {
+        setCountdownRemaining(left);
+      }
+    }, 1000);
   };
 
   const handlePauseOrResume = async () => {
@@ -499,6 +533,23 @@ export const App: React.FC = () => {
 
   startRecordingRef.current = handleStartRecording;
   stopRecordingRef.current = handleStopRecording;
+
+  // Auto-stop recording when timer limit is reached
+  useEffect(() => {
+    if (
+      autoStopMinutes > 0 &&
+      (recStatus.state === "recording" || recStatus.state === "paused") &&
+      recStatus.elapsed_seconds >= autoStopMinutes * 60 &&
+      !autoStopTriggeredRef.current
+    ) {
+      autoStopTriggeredRef.current = true;
+      setBanner({
+        type: "info",
+        text: `Auto-stop timer (${autoStopMinutes} min) reached — saving recording...`,
+      });
+      void handleStopRecording();
+    }
+  }, [autoStopMinutes, recStatus.state, recStatus.elapsed_seconds]);
 
   const handleVolumeChange = async (newSysVol: number, newMicVol: number) => {
     setSysVolume(newSysVol);
@@ -726,7 +777,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.10.0
+            v1.11.0
           </div>
         </div>
       </aside>
@@ -1258,19 +1309,46 @@ export const App: React.FC = () => {
                         <option value={15}>15 FPS</option>
                       </select>
                     </div>
-                    <select
-                      disabled={isRecActive}
-                      value={qualityPreset}
-                      onChange={(e) =>
-                        setQualityPreset(e.target.value as QualityPreset)
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
-                    >
-                      <option value="high">High Quality</option>
-                      <option value="balanced">Balanced Size</option>
-                      <option value="compact">Smaller Size</option>
-                      <option value="lossless">Lossless</option>
-                    </select>
+                      <select
+                        disabled={isRecActive}
+                        value={qualityPreset}
+                        onChange={(e) =>
+                          setQualityPreset(e.target.value as QualityPreset)
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
+                      >
+                        <option value="high">High Quality</option>
+                        <option value="balanced">Balanced Size</option>
+                        <option value="compact">Smaller Size</option>
+                        <option value="lossless">Lossless</option>
+                      </select>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          disabled={isRecActive}
+                          value={countdownSeconds}
+                          onChange={(e) => setCountdownSeconds(Number(e.target.value))}
+                          className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
+                          title="Countdown before recording starts"
+                        >
+                          <option value={0}>No Delay</option>
+                          <option value={3}>3s Delay</option>
+                          <option value={5}>5s Delay</option>
+                        </select>
+                        <select
+                          disabled={isRecActive}
+                          value={autoStopMinutes}
+                          onChange={(e) => setAutoStopMinutes(Number(e.target.value))}
+                          className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
+                          title="Auto-stop recording after set duration"
+                        >
+                          <option value={0}>No Limit</option>
+                          <option value={5}>Stop: 5m</option>
+                          <option value={15}>Stop: 15m</option>
+                          <option value={30}>Stop: 30m</option>
+                          <option value={60}>Stop: 1h</option>
+                          <option value={120}>Stop: 2h</option>
+                        </select>
+                      </div>
                     <label className="flex items-center gap-2 text-slate-300 cursor-pointer pt-0.5">
                       <input
                         type="checkbox"
@@ -1788,7 +1866,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.10.0</span>
+                  <span>Recora v1.11.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available
@@ -1827,6 +1905,26 @@ export const App: React.FC = () => {
           </div>
         )}
       </main>
+
+      {/* Countdown Overlay (3... 2... 1...) */}
+      {countdownRemaining !== null && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex flex-col items-center justify-center gap-5 animate-fade-in">
+          <div className="w-28 h-28 rounded-full border-4 border-rose-500 flex items-center justify-center bg-[#131316] shadow-2xl">
+            <span className="text-5xl font-bold font-mono text-white tabular-nums">
+              {countdownRemaining}
+            </span>
+          </div>
+          <p className="text-sm text-zinc-300 font-medium">
+            Recording starts in {countdownRemaining}...
+          </p>
+          <button
+            onClick={cancelCountdown}
+            className="btn-ghost px-4 py-2 rounded-lg text-xs font-medium"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
 
       {/* Quick Lossless Trim Modal */}
       {trimTarget && (

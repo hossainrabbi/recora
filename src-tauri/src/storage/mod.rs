@@ -66,6 +66,10 @@ pub struct AppSettings {
     pub default_audio_mode: AudioMode,
     #[serde(default = "default_true")]
     pub separate_audio_tracks: bool,
+    #[serde(default)]
+    pub countdown_seconds: u32,
+    #[serde(default)]
+    pub auto_stop_minutes: u32,
     pub preferred_mic_device_id: Option<String>,
     pub preferred_system_device_id: Option<String>,
     pub mic_volume: f32,
@@ -94,6 +98,8 @@ impl Default for AppSettings {
             default_resolution: "source".to_string(),
             default_audio_mode: AudioMode::SystemAndMic,
             separate_audio_tracks: true,
+            countdown_seconds: 0,
+            auto_stop_minutes: 0,
             preferred_mic_device_id: None,
             preferred_system_device_id: None,
             mic_volume: 1.0,
