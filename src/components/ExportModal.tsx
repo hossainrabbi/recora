@@ -236,10 +236,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
       : 0;
 
   return (
-    <div className="grid grid-cols-12 gap-6 h-full overflow-y-auto pr-1 pb-6">
+    <div className="grid grid-cols-12 gap-5 h-full overflow-y-auto pr-1 pb-6 animate-fade-in">
       {/* Left Column: Source Video Summary & Selector */}
       <div className="col-span-12 lg:col-span-4 space-y-4">
-        <div className="bg-surface-900 border border-slate-800/90 rounded-xl p-4 space-y-3">
+        <div className="glass-panel rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Source Recording
@@ -316,12 +316,12 @@ export const ExportView: React.FC<ExportViewProps> = ({
         </div>
 
         {/* Estimated Output Comparison Card */}
-        <div className="bg-surface-900 border border-slate-800/90 rounded-xl p-4 space-y-2">
+        <div className="glass-panel rounded-2xl p-4 space-y-2">
           <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Estimated Export Output
           </div>
           <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-bold font-mono text-slate-100">
+            <span className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
               ~{formatBytes(estimatedSizeBytes)}
             </span>
             <span
@@ -352,10 +352,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
         <div className="grid grid-cols-3 gap-3">
           <button
             onClick={() => setMode("original")}
-            className={`p-3.5 rounded-xl border text-left transition ${
+            className={`p-3.5 rounded-2xl border text-left transition-all duration-150 ${
               mode === "original"
-                ? "bg-blue-600/15 border-blue-500 text-slate-100 shadow-lg"
-                : "bg-surface-900 border-slate-800 text-slate-400 hover:bg-surface-850"
+                ? "bg-blue-500/15 border-blue-400/70 text-slate-100 shadow-lg shadow-blue-500/15"
+                : "glass-panel text-slate-400 hover:border-white/15 hover:text-slate-200"
             }`}
           >
             <div className="flex items-center gap-2 font-semibold text-sm text-slate-100">
@@ -369,10 +369,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
 
           <button
             onClick={() => setMode("compressed")}
-            className={`p-3.5 rounded-xl border text-left transition ${
+            className={`p-3.5 rounded-2xl border text-left transition-all duration-150 ${
               mode === "compressed"
-                ? "bg-blue-600/15 border-blue-500 text-slate-100 shadow-lg"
-                : "bg-surface-900 border-slate-800 text-slate-400 hover:bg-surface-850"
+                ? "bg-emerald-500/15 border-emerald-400/70 text-slate-100 shadow-lg shadow-emerald-500/15"
+                : "glass-panel text-slate-400 hover:border-white/15 hover:text-slate-200"
             }`}
           >
             <div className="flex items-center gap-2 font-semibold text-sm text-slate-100">
@@ -386,10 +386,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
 
           <button
             onClick={() => setMode("custom")}
-            className={`p-3.5 rounded-xl border text-left transition ${
+            className={`p-3.5 rounded-2xl border text-left transition-all duration-150 ${
               mode === "custom"
-                ? "bg-blue-600/15 border-blue-500 text-slate-100 shadow-lg"
-                : "bg-surface-900 border-slate-800 text-slate-400 hover:bg-surface-850"
+                ? "bg-purple-500/15 border-purple-400/70 text-slate-100 shadow-lg shadow-purple-500/15"
+                : "glass-panel text-slate-400 hover:border-white/15 hover:text-slate-200"
             }`}
           >
             <div className="flex items-center gap-2 font-semibold text-sm text-slate-100">
@@ -403,7 +403,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
         </div>
 
         {/* Configuration Panel for Selected Mode */}
-        <div className="bg-surface-900 border border-slate-800/90 rounded-xl p-5 space-y-5">
+        <div className="glass-panel rounded-2xl p-5 space-y-5">
           {mode === "original" && (
             <div className="space-y-4">
               <div className="p-3.5 rounded-lg bg-surface-850 border border-slate-800 text-xs space-y-1.5">

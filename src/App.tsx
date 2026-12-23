@@ -544,7 +544,13 @@ export const App: React.FC = () => {
   const activeSysLevel = isRecActive ? recStatus.system_level : idleAudioLevels.system_level;
 
   return (
-    <div className="flex flex-col h-screen w-screen text-slate-100 select-none overflow-hidden">
+    <div
+      className={`flex flex-col h-screen w-screen text-slate-100 select-none overflow-hidden transition-colors duration-500 ${
+        recStatus.state === "recording"
+          ? "bg-[radial-gradient(ellipse_75%_40%_at_50%_-10%,rgba(244,63,94,0.12),transparent_65%)]"
+          : ""
+      }`}
+    >
       {/* Glass Minimal Top Bar */}
       <header className="h-14 px-6 glass-bar flex items-center justify-between shrink-0">
         {/* Left: Brand */}
@@ -649,12 +655,12 @@ export const App: React.FC = () => {
         {/* Clean Notification Toast / Banner */}
         {(banner || recStatus.warning) && (
           <div
-            className={`mb-4 px-4 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-3 shrink-0 ${
+            className={`mb-3.5 px-4 py-2.5 rounded-2xl border backdrop-blur-md text-xs flex items-center justify-between gap-3 shrink-0 shadow-lg animate-fade-in ${
               banner?.type === "error"
-                ? "bg-red-500/10 border-red-500/30 text-red-200"
+                ? "bg-red-500/12 border-red-400/30 text-red-100"
                 : banner?.type === "success"
-                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
-                : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                ? "bg-emerald-500/12 border-emerald-400/30 text-emerald-100"
+                : "bg-amber-500/12 border-amber-400/30 text-amber-100"
             }`}
           >
             <div className="flex items-center gap-2">

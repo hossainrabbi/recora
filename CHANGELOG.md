@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.0] - 2026-12-23
+
+### Changed
+- **Unified Glassmorphic Design Across All Screens (`src/components/ExportModal.tsx`, `src/App.tsx`)**:
+  - Upgraded the Export & Compression view to use `.glass-panel` cards, color-coded active mode tabs (blue / emerald / purple), `tabular-nums` size estimates, and smooth fade-in transitions.
+  - Added a subtle ambient rose glow to the app backdrop while recording is active and polished notification toasts with frosted glass blur.
+
+---
+
 ## [1.5.0] - 2026-12-23
 
 ### Added
