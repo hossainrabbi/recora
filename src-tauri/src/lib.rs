@@ -170,15 +170,31 @@ fn spawn_taskbar_badge_updater(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_state = String::from("idle");
         let mut last_secs = u64::MAX;
+        let mut blink_on = true;
+        let mut last_blink_toggle = std::time::Instant::now();
 
         loop {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(200));
 
             let status = app.state::<AppState>().coordinator.get_status();
-            let is_active = status.state == "recording" || status.state == "paused";
+            let is_recording = status.state == "recording";
+            let is_paused = status.state == "paused";
+            let is_active = is_recording || is_paused;
             let whole_secs = status.elapsed_seconds.max(0.0) as u64;
 
-            if status.state == last_state && (!is_active || whole_secs == last_secs) {
+            let blink_changed = if is_recording && last_blink_toggle.elapsed() >= Duration::from_millis(650) {
+                blink_on = !blink_on;
+                last_blink_toggle = std::time::Instant::now();
+                true
+            } else if !is_recording {
+                let changed = !blink_on;
+                blink_on = true;
+                changed
+            } else {
+                false
+            };
+
+            if status.state == last_state && (!is_active || (whole_secs == last_secs && !blink_changed)) {
                 continue;
             }
 
@@ -187,17 +203,29 @@ fn spawn_taskbar_badge_updater(app: AppHandle) {
             };
 
             if is_active {
-                let paused = status.state == "paused";
-                let label = format_taskbar_badge_label(whole_secs);
-                let rgba = render_taskbar_badge_rgba(&label, paused);
-                let icon = tauri::image::Image::new_owned(rgba, 32, 32);
-                let _ = main_win.set_overlay_icon(Some(icon));
+                // On Windows taskbar (16x16 overlay icons), a blinking red dot is far clearer than tiny text.
+                // Paused state shows a solid amber dot.
+                if is_recording {
+                    if blink_on {
+                        let rgba = render_taskbar_dot_rgba(false);
+                        let icon = tauri::image::Image::new_owned(rgba, 32, 32);
+                        let _ = main_win.set_overlay_icon(Some(icon));
+                    } else {
+                        let _ = main_win.set_overlay_icon(None);
+                    }
+                } else {
+                    let rgba = render_taskbar_dot_rgba(true);
+                    let icon = tauri::image::Image::new_owned(rgba, 32, 32);
+                    let _ = main_win.set_overlay_icon(Some(icon));
+                }
+
+                // Keep exact timer in native badge count (macOS/Linux) and window title (Windows hover / Alt+Tab)
                 let _ = main_win.set_badge_count(Some(whole_secs as i64));
 
                 let hrs = whole_secs / 3600;
                 let mins = (whole_secs % 3600) / 60;
                 let secs = whole_secs % 60;
-                let prefix = if paused { "⏸" } else { "●" };
+                let prefix = if is_paused { "⏸" } else { "●" };
                 let title = if hrs > 0 {
                     format!("{} {:02}:{:02}:{:02} — Recora", prefix, hrs, mins, secs)
                 } else {
@@ -216,49 +244,20 @@ fn spawn_taskbar_badge_updater(app: AppHandle) {
     });
 }
 
-fn format_taskbar_badge_label(whole_secs: u64) -> String {
-    if whole_secs < 60 {
-        format!("{}", whole_secs)
-    } else if whole_secs < 3600 {
-        format!("{}m", whole_secs / 60)
-    } else {
-        format!("{}h", whole_secs / 3600)
-    }
-}
-
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b11100],
-        'm' => [0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10001, 0b10001],
-        'h' => [0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001],
-        _ => [0; 7],
-    }
-}
-
-fn render_taskbar_badge_rgba(label: &str, paused: bool) -> Vec<u8> {
+fn render_taskbar_dot_rgba(paused: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
 
     let cx = 15.5f32;
     let cy = 15.5f32;
-    let outer_r = 15.5f32;
-    let border_r = 13.8f32;
+    let outer_r = 14.8f32;
+    let border_r = 11.8f32;
     let (bg_r, bg_g, bg_b) = if paused {
-        (217u8, 119u8, 6u8) // Amber when paused
+        (245u8, 158u8, 11u8) // Amber when paused
     } else {
-        (225u8, 29u8, 72u8) // Crisp red when recording
+        (255u8, 30u8, 60u8) // Vivid red dot when recording
     };
 
-    // Draw anti-aliased circular badge with crisp white outer ring
     for y in 0..SIZE {
         for x in 0..SIZE {
             let dx = x as f32 - cx;
@@ -276,47 +275,6 @@ fn render_taskbar_badge_rgba(label: &str, paused: bool) -> Vec<u8> {
                 rgba[idx + 1] = g;
                 rgba[idx + 2] = b;
                 rgba[idx + 3] = alpha;
-            }
-        }
-    }
-
-    // Draw bold white centered label inside the badge
-    let chars: Vec<char> = label.chars().collect();
-    let (scale, gap, bold_x): (usize, usize, bool) = match chars.len() {
-        1 => (3, 0, false),
-        2 => (2, 2, false),
-        _ => (1, 2, true),
-    };
-    let char_w = 5 * scale + usize::from(bold_x);
-    let char_h = 7 * scale;
-    let total_w = if chars.is_empty() {
-        0
-    } else {
-        chars.len() * char_w + (chars.len() - 1) * gap
-    };
-    let start_x = SIZE.saturating_sub(total_w) / 2;
-    let start_y = SIZE.saturating_sub(char_h) / 2;
-
-    for (ci, &ch) in chars.iter().enumerate() {
-        let rows = glyph_5x7(ch);
-        let gx = start_x + ci * (char_w + gap);
-        for (ry, &mask) in rows.iter().enumerate() {
-            for rx in 0..5usize {
-                if (mask & (1 << (4 - rx))) != 0 {
-                    for sy in 0..scale {
-                        for sx in 0..(scale + usize::from(bold_x)) {
-                            let px = gx + rx * scale + sx;
-                            let py = start_y + ry * scale + sy;
-                            if px < SIZE && py < SIZE {
-                                let idx = (py * SIZE + px) * 4;
-                                rgba[idx] = 255;
-                                rgba[idx + 1] = 255;
-                                rgba[idx + 2] = 255;
-                                rgba[idx + 3] = 255;
-                            }
-                        }
-                    }
-                }
             }
         }
     }

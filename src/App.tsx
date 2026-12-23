@@ -103,6 +103,8 @@ export const App: React.FC = () => {
   const [sysDeviceId, setSysDeviceId] = useState<string | null>(null);
   const [micVolume, setMicVolume] = useState<number>(1.0);
   const [sysVolume, setSysVolume] = useState<number>(1.0);
+  const [micMutedLive, setMicMutedLive] = useState<boolean>(false);
+  const [sysMutedLive, setSysMutedLive] = useState<boolean>(false);
   const [captureCursor, setCaptureCursor] = useState<boolean>(true);
   const [outputDir, setOutputDir] = useState<string>("");
 
@@ -369,8 +371,19 @@ export const App: React.FC = () => {
     audioMode === "system_and_mic" || audioMode === "system_only";
   const isMicEnabled = audioMode === "system_and_mic" || audioMode === "mic_only";
 
-  const toggleSystemAudio = () => {
-    if (isRecActive) return;
+  const toggleSystemAudio = async () => {
+    if (isRecActive) {
+      if (!recStatus.has_system_audio) return;
+      const nextMuted = !sysMutedLive;
+      setSysMutedLive(nextMuted);
+      try {
+        await api.updateLiveAudioVolumes(
+          nextMuted ? 0 : sysVolume,
+          micMutedLive ? 0 : micVolume
+        );
+      } catch (_) {}
+      return;
+    }
     if (isSystemAudioEnabled) {
       setAudioMode(isMicEnabled ? "mic_only" : "none");
     } else {
@@ -378,8 +391,19 @@ export const App: React.FC = () => {
     }
   };
 
-  const toggleMicAudio = () => {
-    if (isRecActive) return;
+  const toggleMicAudio = async () => {
+    if (isRecActive) {
+      if (!recStatus.has_mic_audio) return;
+      const nextMuted = !micMutedLive;
+      setMicMutedLive(nextMuted);
+      try {
+        await api.updateLiveAudioVolumes(
+          sysMutedLive ? 0 : sysVolume,
+          nextMuted ? 0 : micVolume
+        );
+      } catch (_) {}
+      return;
+    }
     if (isMicEnabled) {
       setAudioMode(isSystemAudioEnabled ? "system_only" : "none");
     } else {
@@ -390,6 +414,8 @@ export const App: React.FC = () => {
   const handleStartRecording = async () => {
     if (isStarting) return;
     setBanner(null);
+    setMicMutedLive(false);
+    setSysMutedLive(false);
     setIsStarting(true);
     try {
       const targetWin = windows.find((w) => w.hwnd === selectedWindowHwnd);
@@ -444,6 +470,8 @@ export const App: React.FC = () => {
       const updated = await api.getRecordings();
       setRecordings(updated);
       setSelectedForExport(savedItem);
+      setMicMutedLive(false);
+      setSysMutedLive(false);
       setRecStatus((prev) => ({ ...prev, state: "idle", elapsed_seconds: 0 }));
       setIdleAudioLevels({
         mic_level: 0,
@@ -472,7 +500,10 @@ export const App: React.FC = () => {
     setMicVolume(newMicVol);
     if (recStatus.state === "recording" || recStatus.state === "paused") {
       try {
-        await api.updateLiveAudioVolumes(newSysVol, newMicVol);
+        await api.updateLiveAudioVolumes(
+          sysMutedLive ? 0 : newSysVol,
+          micMutedLive ? 0 : newMicVol
+        );
       } catch (_) {}
     }
   };
@@ -580,124 +611,132 @@ export const App: React.FC = () => {
   const activeMicLevel = isRecActive ? recStatus.mic_level : idleAudioLevels.mic_level;
   const activeSysLevel = isRecActive ? recStatus.system_level : idleAudioLevels.system_level;
 
+  const micOnNow = isRecActive
+    ? recStatus.has_mic_audio && !micMutedLive
+    : isMicEnabled;
+  const sysOnNow = isRecActive
+    ? recStatus.has_system_audio && !sysMutedLive
+    : isSystemAudioEnabled;
+
   return (
-    <div
-      className={`flex flex-col h-screen w-screen text-slate-100 select-none overflow-hidden transition-colors duration-500 ${
-        recStatus.state === "recording"
-          ? "bg-[radial-gradient(ellipse_75%_40%_at_50%_-10%,rgba(244,63,94,0.12),transparent_65%)]"
-          : ""
-      }`}
-    >
-      {/* Glass Minimal Top Bar */}
-      <header className="h-14 px-6 glass-bar flex items-center justify-between shrink-0">
-        {/* Left: Brand */}
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl ring-1 ring-white/15 shadow-md shadow-blue-500/20 overflow-hidden bg-surface-900 flex items-center justify-center">
+    <div className="flex h-screen w-screen bg-[#0b0b0d] text-zinc-100 select-none overflow-hidden">
+      {/* Minimal Left Sidebar (Linear / Raycast Native Desktop Style) */}
+      <aside className="w-[188px] shrink-0 bg-[#111114] border-r border-[#222227] flex flex-col justify-between p-3">
+        <div className="space-y-5">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5 px-2 pt-1">
             <img
               src="/logo.png"
-              alt="Recora Logo"
-              className="w-8 h-8 object-contain"
+              alt="Recora"
+              className="w-7 h-7 rounded-lg object-contain ring-1 ring-white/10"
             />
+            <span className="font-semibold text-sm tracking-tight text-white">
+              Recora
+            </span>
           </div>
-          <span className="font-semibold text-[15px] tracking-tight text-white">
-            Recora
-          </span>
-        </div>
 
-        {/* Center: Simple Navigation Pills */}
-        <nav className="flex items-center gap-1 bg-black/35 p-1 rounded-xl border border-white/[0.07] shadow-inner">
-          <button
-            onClick={() => setActiveTab("record")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
-              activeTab === "record"
-                ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30"
-                : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
-            }`}
-          >
-            <Video className="w-3.5 h-3.5" />
-            <span>Record</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab("videos")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
-              activeTab === "videos" || activeTab === "export"
-                ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30"
-                : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
-            }`}
-          >
-            <Film className="w-3.5 h-3.5" />
-            <span>Videos</span>
-            {recordings.length > 0 && (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
-                  activeTab === "videos" || activeTab === "export"
-                    ? "bg-white/20 text-white"
-                    : "bg-white/[0.08] text-slate-300"
-                }`}
-              >
-                {recordings.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab("settings")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
-              activeTab === "settings"
-                ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30"
-                : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
-            }`}
-          >
-            <SettingsIcon className="w-3.5 h-3.5" />
-            <span>Settings</span>
-          </button>
-        </nav>
-
-        {/* Right: Quick Folder Button */}
-        <div className="flex items-center gap-2.5">
-          {isRecActive && (
-            <div
-              className={`flex items-center gap-2 px-3 py-1 rounded-full border text-xs backdrop-blur-md ${
-                recStatus.state === "paused"
-                  ? "bg-amber-500/15 border-amber-400/40 shadow-sm shadow-amber-500/20"
-                  : "bg-rose-500/15 border-rose-400/40 shadow-sm shadow-rose-500/25"
+          {/* Primary Navigation */}
+          <nav className="space-y-1">
+            <button
+              onClick={() => setActiveTab("record")}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition ${
+                activeTab === "record"
+                  ? "bg-[#222228] text-white"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-[#1a1a1f]"
               }`}
             >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  recStatus.state === "paused"
-                    ? "bg-amber-400"
-                    : "bg-rose-500 animate-record-dot"
-                }`}
-              />
-              <span className="font-mono font-bold text-white tabular-nums">
+              <Video className="w-4 h-4 shrink-0" />
+              <span>Record</span>
+              {isRecActive && (
+                <span
+                  className={`ml-auto w-2 h-2 rounded-full ${
+                    recStatus.state === "paused"
+                      ? "bg-amber-400"
+                      : "bg-rose-500 animate-record-dot"
+                  }`}
+                />
+              )}
+            </button>
+
+            <button
+              onClick={() => setActiveTab("videos")}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition ${
+                activeTab === "videos" || activeTab === "export"
+                  ? "bg-[#222228] text-white"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-[#1a1a1f]"
+              }`}
+            >
+              <Film className="w-4 h-4 shrink-0" />
+              <span>Videos</span>
+              {recordings.length > 0 && (
+                <span className="ml-auto px-1.5 py-0.5 rounded bg-[#2a2a32] text-[10px] font-mono text-zinc-300 tabular-nums">
+                  {recordings.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => setActiveTab("settings")}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition ${
+                activeTab === "settings"
+                  ? "bg-[#222228] text-white"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-[#1a1a1f]"
+              }`}
+            >
+              <SettingsIcon className="w-4 h-4 shrink-0" />
+              <span>Settings</span>
+            </button>
+          </nav>
+        </div>
+
+        {/* Bottom Utility Actions */}
+        <div className="space-y-2 pt-3 border-t border-[#222227]">
+          {isRecActive && (
+            <div className="px-2.5 py-2 rounded-lg bg-[#19191d] border border-[#2a2a31] flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    recStatus.state === "paused"
+                      ? "bg-amber-400"
+                      : "bg-rose-500 animate-record-dot"
+                  }`}
+                />
+                <span className="text-[11px] font-medium text-zinc-300">
+                  {recStatus.state === "paused" ? "Paused" : "Live"}
+                </span>
+              </div>
+              <span className="text-xs font-mono font-semibold text-white tabular-nums">
                 {formatDuration(recStatus.elapsed_seconds)}
               </span>
             </div>
           )}
+
           <button
             onClick={() => outputDir && api.openOutputFolder(outputDir)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200 transition"
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#1a1a1f] transition"
             title="Open saved videos folder"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
-            <span>Folder</span>
+            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>Open Folder</span>
           </button>
+
+          <div className="px-2.5 text-[10px] font-mono text-zinc-600">
+            v1.7.0
+          </div>
         </div>
-      </header>
+      </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col min-h-0 max-w-5xl w-full mx-auto px-6 py-5 overflow-hidden">
+      <main className="flex-1 flex flex-col min-h-0 px-6 py-5 overflow-hidden">
         {/* Clean Notification Toast / Banner */}
         {(banner || recStatus.warning) && (
           <div
-            className={`mb-3.5 px-4 py-2.5 rounded-2xl border backdrop-blur-md text-xs flex items-center justify-between gap-3 shrink-0 shadow-lg animate-fade-in ${
+            className={`mb-3.5 px-3.5 py-2 rounded-lg border text-xs flex items-center justify-between gap-3 shrink-0 animate-fade-in ${
               banner?.type === "error"
-                ? "bg-red-500/12 border-red-400/30 text-red-100"
+                ? "bg-rose-950/50 border-rose-500/30 text-rose-100"
                 : banner?.type === "success"
-                ? "bg-emerald-500/12 border-emerald-400/30 text-emerald-100"
-                : "bg-amber-500/12 border-amber-400/30 text-amber-100"
+                ? "bg-emerald-950/50 border-emerald-500/30 text-emerald-100"
+                : "bg-amber-950/50 border-amber-500/30 text-amber-100"
             }`}
           >
             <div className="flex items-center gap-2">
@@ -742,8 +781,8 @@ export const App: React.FC = () => {
         {activeTab === "record" && (
           <div className="flex-1 flex flex-col gap-3.5 min-h-0 animate-fade-in">
             {/* Single Compact Source Row: Mode Switch + Source Picker + Refresh */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 glass-panel rounded-2xl p-2 shrink-0">
-              <div className="flex items-center gap-1 bg-surface-950 p-1 rounded-xl border border-slate-800/80 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 panel rounded-xl p-2 shrink-0">
+              <div className="flex items-center gap-0.5 bg-[#0e0e11] p-1 rounded-lg border border-[#222227] shrink-0">
                 {[
                   { id: "display" as const, title: "Screen", icon: Monitor },
                   { id: "window" as const, title: "Window", icon: AppWindow },
@@ -767,10 +806,10 @@ export const App: React.FC = () => {
                           .then(setPreviewDataUrl)
                           .catch(() => {});
                       }}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition ${
                         active
-                          ? "bg-blue-600 text-white shadow-sm"
-                          : "text-slate-400 hover:text-slate-200"
+                          ? "bg-[#26262e] text-white"
+                          : "text-zinc-400 hover:text-zinc-100"
                       } disabled:opacity-50`}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -858,12 +897,12 @@ export const App: React.FC = () => {
 
             {/* Center: Clean Studio Screen Preview */}
             <div
-              className={`relative flex-1 rounded-2xl overflow-hidden flex items-center justify-center min-h-[200px] transition-all duration-300 ${
+              className={`relative flex-1 rounded-xl overflow-hidden flex items-center justify-center min-h-[200px] transition-all duration-200 ${
                 recStatus.state === "recording"
-                  ? "bg-black/60 ring-2 ring-rose-500/80 shadow-[0_0_40px_-10px_rgba(244,63,94,0.45)]"
+                  ? "bg-[#0e0e11] border-2 border-rose-500/80"
                   : recStatus.state === "paused"
-                  ? "bg-black/60 ring-2 ring-amber-400/75 shadow-[0_0_32px_-10px_rgba(251,191,36,0.35)]"
-                  : "glass-panel"
+                  ? "bg-[#0e0e11] border-2 border-amber-400/75"
+                  : "panel"
               }`}
             >
               {isRecActive && (
@@ -904,30 +943,38 @@ export const App: React.FC = () => {
             </div>
 
             {/* Bottom Essential Control Dock */}
-            <div className="glass-panel rounded-2xl px-4 py-3 space-y-3 shrink-0">
+            <div className="panel rounded-xl px-4 py-3 space-y-3 shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                {/* Left: Only essential Audio Toggles + More */}
+                {/* Left: Live Audio Toggles (work DURING recording!) + Options */}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
-                    disabled={isRecActive}
+                    disabled={isRecActive && !recStatus.has_system_audio}
                     onClick={toggleSystemAudio}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-medium transition ${
-                      isSystemAudioEnabled
-                        ? "bg-blue-600/15 border-blue-500/60 text-white"
-                        : "bg-surface-800 border-slate-700 text-slate-400"
-                    } disabled:opacity-50`}
-                    title={`PC Sound: ${activeSysName}`}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition ${
+                      sysOnNow
+                        ? "bg-[#1f1f26] border-[#383842] text-white hover:bg-[#272730]"
+                        : "bg-[#141418] border-[#24242a] text-zinc-500 hover:text-zinc-300"
+                    } disabled:opacity-40 disabled:cursor-not-allowed`}
+                    title={
+                      isRecActive
+                        ? recStatus.has_system_audio
+                          ? sysMutedLive
+                            ? "Click to unmute PC Sound live"
+                            : "Click to mute PC Sound live"
+                          : "Start recording with PC Sound enabled to mute/unmute live"
+                        : `PC Sound: ${activeSysName}`
+                    }
                   >
-                    {isSystemAudioEnabled ? (
-                      <Volume2 className="w-4 h-4 text-blue-400 shrink-0" />
+                    {sysOnNow ? (
+                      <Volume2 className="w-4 h-4 text-sky-400 shrink-0" />
                     ) : (
-                      <VolumeX className="w-4 h-4 text-slate-500 shrink-0" />
+                      <VolumeX className="w-4 h-4 text-zinc-500 shrink-0" />
                     )}
-                    <span>PC Sound {isSystemAudioEnabled ? "On" : "Off"}</span>
-                    {isSystemAudioEnabled && isRecActive && (
-                      <div className="w-7 h-1.5 bg-white/10 rounded-full overflow-hidden ml-0.5">
+                    <span>{isRecActive ? (sysOnNow ? "PC Sound" : "PC Muted") : `PC ${sysOnNow ? "On" : "Off"}`}</span>
+                    {sysOnNow && isRecActive && (
+                      <div className="w-6 h-1.5 bg-[#2a2a33] rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-blue-400 transition-all duration-150"
+                          className="h-full bg-sky-400 transition-all duration-150"
                           style={{
                             width: `${Math.min(100, Math.round(activeSysLevel * 100))}%`,
                           }}
@@ -937,23 +984,39 @@ export const App: React.FC = () => {
                   </button>
 
                   <button
-                    disabled={isRecActive}
+                    disabled={isRecActive && !recStatus.has_mic_audio}
                     onClick={toggleMicAudio}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-medium transition ${
-                      isMicEnabled
-                        ? "bg-emerald-600/15 border-emerald-500/60 text-white"
-                        : "bg-surface-800 border-slate-700 text-slate-400"
-                    } disabled:opacity-50`}
-                    title={`Microphone: ${activeMicName}`}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition ${
+                      micOnNow
+                        ? "bg-[#1f1f26] border-[#383842] text-white hover:bg-[#272730]"
+                        : isRecActive && recStatus.has_mic_audio
+                        ? "bg-rose-950/40 border-rose-500/40 text-rose-300 hover:bg-rose-950/60"
+                        : "bg-[#141418] border-[#24242a] text-zinc-500 hover:text-zinc-300"
+                    } disabled:opacity-40 disabled:cursor-not-allowed`}
+                    title={
+                      isRecActive
+                        ? recStatus.has_mic_audio
+                          ? micMutedLive
+                            ? "Click to unmute Microphone live (instant, no disconnect)"
+                            : "Click to mute Microphone live"
+                          : "Start recording with Mic enabled to mute/unmute live"
+                        : `Microphone: ${activeMicName}`
+                    }
                   >
-                    {isMicEnabled ? (
+                    {micOnNow ? (
                       <Mic className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
-                      <MicOff className="w-4 h-4 text-slate-500 shrink-0" />
+                      <MicOff
+                        className={`w-4 h-4 shrink-0 ${
+                          isRecActive && recStatus.has_mic_audio
+                            ? "text-rose-400"
+                            : "text-zinc-500"
+                        }`}
+                      />
                     )}
-                    <span>Mic {isMicEnabled ? "On" : "Off"}</span>
-                    {isMicEnabled && isRecActive && (
-                      <div className="w-7 h-1.5 bg-white/10 rounded-full overflow-hidden ml-0.5">
+                    <span>{isRecActive ? (micOnNow ? "Mic Live" : "Mic Muted") : `Mic ${micOnNow ? "On" : "Off"}`}</span>
+                    {micOnNow && isRecActive && (
+                      <div className="w-6 h-1.5 bg-[#2a2a33] rounded-full overflow-hidden">
                         <div
                           className="h-full bg-emerald-400 transition-all duration-150"
                           style={{
@@ -969,15 +1032,15 @@ export const App: React.FC = () => {
                       refreshAudioDeviceList();
                       setShowAdvancedOptions(!showAdvancedOptions);
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs transition ${
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition ${
                       showAdvancedOptions
-                        ? "bg-surface-700 border-slate-600 text-white"
-                        : "bg-surface-800 hover:bg-surface-700 border-slate-700 text-slate-300"
+                        ? "bg-[#24242c] border-[#3a3a45] text-white"
+                        : "btn-ghost"
                     }`}
                     title="More recording options"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>More</span>
+                    <span>Options</span>
                     {showAdvancedOptions ? (
                       <ChevronUp className="w-3.5 h-3.5" />
                     ) : (
@@ -1701,7 +1764,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.5.0</span>
+                  <span>Recora v1.7.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available

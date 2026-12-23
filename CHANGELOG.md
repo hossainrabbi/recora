@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.0] - 2026-12-23
+
+### Added
+- **Live Mid-Recording Mic & PC Sound Mute/Unmute (`src/App.tsx`)**:
+  - You can now toggle **Microphone** and **PC Sound** ON/OFF live **during** an active recording without stopping or disconnecting the audio device.
+  - Muting sets the live gain to exact digital silence (`0.0`) while keeping the WASAPI capture thread alive and synchronized — unmuting restores full, clear audio instantaneously with zero reconnect delay.
+  - Automatically respects mute state when adjusting volume sliders mid-recording.
+
+### Changed
+- **Blinking Red Taskbar Recording Dot (`src-tauri/src/lib.rs`)**:
+  - Replaced the tiny unreadable text badge on the 16×16 Windows taskbar overlay icon with a crisp, unmistakable **blinking red dot** while recording (alternating every 650ms) and a **solid amber dot** while paused.
+  - The exact elapsed timer (`● 01:23 — Recora` / `⏸ 01:23 — Recora`) remains visible in the window title on taskbar hover and Alt+Tab.
+- **Complete Neutral Desktop UI Redesign (`src/App.tsx`, `src/index.css`)**:
+  - Redesigned Recora with a clean, flat **Linear / Raycast-style neutral charcoal palette** (`#0b0b0d`, `#131316`, `#242429` hairline borders) and a slim **left vertical sidebar** (`Record`, `Videos`, `Settings`, `Open Folder`, live status pill).
+  - Removed heavy radial glow smudges and glassmorphic clutter in favor of crisp native desktop polish.
+
+---
+
 ## [1.6.1] - 2026-12-23
 
 ### Fixed
