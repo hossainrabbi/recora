@@ -591,6 +591,8 @@ impl AudioSessionHandle {
 
         let mut sys_queues: Vec<Arc<Mutex<VecDeque<f32>>>> = Vec::new();
         let mut mic_queues: Vec<Arc<Mutex<VecDeque<f32>>>> = Vec::new();
+        let active_sys_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let active_mic_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
         let mut capture_threads = Vec::new();
         let mut confirmed_system = false;
@@ -628,6 +630,7 @@ impl AudioSessionHandle {
                 let q_c = q.clone();
                 let peak_c = sys_peak_bits.clone();
                 let warn_c = warning.clone();
+                let active_ids_c = active_sys_ids.clone();
 
                 let handle = thread::spawn(move || {
                     run_wasapi_capture_worker(
@@ -639,6 +642,7 @@ impl AudioSessionHandle {
                         q_c,
                         peak_c,
                         warn_c,
+                        active_ids_c,
                     );
                 });
 
@@ -665,6 +669,7 @@ impl AudioSessionHandle {
                 let q_c = q.clone();
                 let peak_c = mic_peak_bits.clone();
                 let warn_c = warning.clone();
+                let active_ids_c = active_mic_ids.clone();
 
                 let handle = thread::spawn(move || {
                     run_wasapi_capture_worker(
@@ -676,6 +681,7 @@ impl AudioSessionHandle {
                         q_c,
                         peak_c,
                         warn_c,
+                        active_ids_c,
                     );
                 });
 
@@ -815,6 +821,93 @@ unsafe fn start_silent_keepalive_renderer(
     Some((render_client_audio, render_service, buf_size))
 }
 
+#[cfg(windows)]
+unsafe fn resolve_device_for_worker(
+    enumerator: &IMMDeviceEnumerator,
+    is_loopback: bool,
+    preferred_id: Option<&str>,
+    active_ids: &Mutex<Vec<String>>,
+) -> Result<(IMMDevice, String), String> {
+    let owned = active_ids.lock().clone();
+
+    // 1. Always prefer the worker's original/selected device if it is active and not owned by another worker.
+    if let Some(id_str) = preferred_id {
+        let trimmed = id_str.trim();
+        if !trimmed.is_empty() && trimmed != "default" && !owned.iter().any(|x| x == trimmed) {
+            let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+            if let Ok(dev) = enumerator.GetDevice(PCWSTR(wide.as_ptr())) {
+                if let Ok(state) = dev.GetState() {
+                    if state == DEVICE_STATE_ACTIVE {
+                        if let Some(actual_id) = get_device_id(&dev) {
+                            if !owned.iter().any(|x| x == &actual_id) {
+                                return Ok((dev, actual_id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to the current system default endpoint if it is not already captured by another worker.
+    if let Ok(dev) = resolve_primary_device(enumerator, is_loopback, None) {
+        if let Some(id) = get_device_id(&dev) {
+            if !owned.iter().any(|x| x == &id) {
+                return Ok((dev, id));
+            }
+        }
+    }
+
+    // 3. Final fallback: pick any other active endpoint for this flow not currently owned by another worker.
+    let flow = if is_loopback { eRender } else { eCapture };
+    if let Ok(collection) = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) {
+        let count = collection.GetCount().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(dev) = collection.Item(i) {
+                if let Some(id) = get_device_id(&dev) {
+                    if !owned.iter().any(|x| x == &id) {
+                        return Ok((dev, id));
+                    }
+                }
+            }
+        }
+    }
+
+    Err(if is_loopback {
+        "No available system audio output device to reconnect.".to_string()
+    } else {
+        "No available microphone input device to reconnect.".to_string()
+    })
+}
+
+fn sleep_with_stop(stop_flag: &AtomicBool, total_ms: u64) -> bool {
+    let mut waited = 0u64;
+    while waited < total_ms {
+        if stop_flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        let step = (total_ms - waited).min(50);
+        thread::sleep(Duration::from_millis(step));
+        waited += step;
+    }
+    stop_flag.load(Ordering::Relaxed)
+}
+
+fn set_disconnect_warning(warning: &Mutex<Option<String>>, label: &str, detail: &str) {
+    let mut w = warning.lock();
+    *w = Some(format!("{} — reconnecting ({})", label, detail));
+}
+
+fn clear_disconnect_warning(warning: &Mutex<Option<String>>, label: &str) {
+    let mut w = warning.lock();
+    if let Some(current) = w.as_ref() {
+        if current.starts_with(label) {
+            *w = None;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_wasapi_capture_worker(
     is_loopback: bool,
     preferred_id: Option<String>,
@@ -824,185 +917,302 @@ fn run_wasapi_capture_worker(
     sample_queue: Arc<Mutex<VecDeque<f32>>>,
     peak_bits: Arc<AtomicU32>,
     warning: Arc<Mutex<Option<String>>>,
+    active_ids: Arc<Mutex<Vec<String>>>,
 ) {
+    let label = if is_loopback {
+        "System audio device disconnected"
+    } else {
+        "Microphone device disconnected"
+    };
+    let max_queue_samples = (TARGET_SAMPLE_RATE as usize) * (TARGET_CHANNELS as usize) * 2;
+    // Clean pre-amp boost for quiet Bluetooth HFP / laptop microphones
+    let pre_gain = if is_loopback { 1.0f32 } else { 2.2f32 };
+    let mut initial_sent = false;
+    let mut is_reconnecting = false;
+
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
-                Ok(e) => e,
-                Err(err) => {
-                    let _ = init_tx.send(Err(format!("COM MMDeviceEnumerator failed: {}", err)));
-                    return;
-                }
-            };
-
-        let device = match resolve_primary_device(&enumerator, is_loopback, preferred_id.as_deref())
-        {
-            Ok(d) => d,
-            Err(err) => {
-                let _ = init_tx.send(Err(err));
-                return;
-            }
-        };
-
-        let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = init_tx.send(Err(format!("WASAPI Activate failed: {}", err)));
-                return;
-            }
-        };
-
-        let dev_channels = match initialize_audio_client_float48k(&client, is_loopback, 1_000_000) {
-            Ok(ch) => ch,
-            Err(err) => {
-                let _ = init_tx.send(Err(err));
-                return;
-            }
-        };
-
-        let capture_client: IAudioCaptureClient = match client.GetService() {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = init_tx.send(Err(format!("WASAPI GetService failed: {}", err)));
-                return;
-            }
-        };
-
-        // Keep loopback clock pumping continuously even during silent pauses
-        let keepalive = if is_loopback {
-            start_silent_keepalive_renderer(&device)
-        } else {
-            None
-        };
-
-        if let Err(err) = client.Start() {
-            let _ = init_tx.send(Err(format!("WASAPI Start failed: {}", err)));
-            return;
-        }
-
-        let _ = init_tx.send(Ok(()));
-
-        let max_queue_samples = (TARGET_SAMPLE_RATE as usize) * (TARGET_CHANNELS as usize) * 2;
-        let ch_usize = (dev_channels as usize).max(1);
-        // Clean pre-amp boost for quiet Bluetooth HFP / laptop microphones
-        let pre_gain = if is_loopback { 1.0f32 } else { 2.2f32 };
 
         while !stop_flag.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(5));
-
-            // Top up silent keepalive renderer if active
-            if let Some((ref ka_client, ref ka_render, buf_size)) = keepalive {
-                if let Ok(padding) = ka_client.GetCurrentPadding() {
-                    let avail = buf_size.saturating_sub(padding);
-                    if avail > 0 {
-                        if ka_render.GetBuffer(avail).is_ok() {
-                            let _ = ka_render
-                                .ReleaseBuffer(avail, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+            let enumerator: IMMDeviceEnumerator =
+                match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        let msg = format!("COM MMDeviceEnumerator failed: {}", err);
+                        if !initial_sent {
+                            let _ = init_tx.send(Err(msg));
+                            CoUninitialize();
+                            return;
                         }
-                    }
-                }
-            }
-
-            let mut local_peak = 0.0f32;
-            let mut had_packets = false;
-
-            loop {
-                let packet_size = match capture_client.GetNextPacketSize() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let mut w = warning.lock();
-                        let label = if is_loopback {
-                            "System audio device disconnected during recording"
-                        } else {
-                            "Microphone device disconnected during recording"
-                        };
-                        *w = Some(format!("{}: {}", label, e));
-                        let _ = client.Stop();
-                        if let Some((ref ka_client, _, _)) = keepalive {
-                            let _ = ka_client.Stop();
+                        set_disconnect_warning(&warning, label, &msg);
+                        if sleep_with_stop(&stop_flag, 350) {
+                            break;
                         }
-                        CoUninitialize();
-                        return;
+                        continue;
                     }
                 };
 
-                if packet_size == 0 {
+            let (device, device_id) = match resolve_device_for_worker(
+                &enumerator,
+                is_loopback,
+                preferred_id.as_deref(),
+                &active_ids,
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    if !initial_sent {
+                        let _ = init_tx.send(Err(err));
+                        CoUninitialize();
+                        return;
+                    }
+                    set_disconnect_warning(&warning, label, "waiting for device");
+                    peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+                    if sleep_with_stop(&stop_flag, 350) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
+                Ok(c) => c,
+                Err(err) => {
+                    let msg = format!("WASAPI Activate failed: {}", err);
+                    if !initial_sent {
+                        let _ = init_tx.send(Err(msg));
+                        CoUninitialize();
+                        return;
+                    }
+                    set_disconnect_warning(&warning, label, "re-initializing device");
+                    if sleep_with_stop(&stop_flag, 350) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            let dev_channels =
+                match initialize_audio_client_float48k(&client, is_loopback, 1_000_000) {
+                    Ok(ch) => ch,
+                    Err(err) => {
+                        if !initial_sent {
+                            let _ = init_tx.send(Err(err));
+                            CoUninitialize();
+                            return;
+                        }
+                        set_disconnect_warning(&warning, label, "re-initializing stream");
+                        if sleep_with_stop(&stop_flag, 350) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+
+            let capture_client: IAudioCaptureClient = match client.GetService() {
+                Ok(c) => c,
+                Err(err) => {
+                    let msg = format!("WASAPI GetService failed: {}", err);
+                    if !initial_sent {
+                        let _ = init_tx.send(Err(msg));
+                        CoUninitialize();
+                        return;
+                    }
+                    set_disconnect_warning(&warning, label, "waiting for audio service");
+                    if sleep_with_stop(&stop_flag, 350) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            // Keep loopback clock pumping continuously even during silent pauses
+            let keepalive = if is_loopback {
+                start_silent_keepalive_renderer(&device)
+            } else {
+                None
+            };
+
+            if let Err(err) = client.Start() {
+                let msg = format!("WASAPI Start failed: {}", err);
+                if let Some((ref ka_client, _, _)) = keepalive {
+                    let _ = ka_client.Stop();
+                }
+                if !initial_sent {
+                    let _ = init_tx.send(Err(msg));
+                    CoUninitialize();
+                    return;
+                }
+                set_disconnect_warning(&warning, label, "waiting to restart stream");
+                if sleep_with_stop(&stop_flag, 350) {
                     break;
                 }
-                had_packets = true;
+                continue;
+            }
 
-                let mut data_ptr = std::ptr::null_mut();
-                let mut num_frames = 0u32;
-                let mut dw_flags = 0u32;
+            {
+                let mut ids = active_ids.lock();
+                if !ids.iter().any(|x| x == &device_id) {
+                    ids.push(device_id.clone());
+                }
+            }
 
-                if capture_client
-                    .GetBuffer(&mut data_ptr, &mut num_frames, &mut dw_flags, None, None)
-                    .is_ok()
-                {
-                    let frames = num_frames as usize;
-                    let is_silent = (dw_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
-                        || data_ptr.is_null();
+            if !initial_sent {
+                let _ = init_tx.send(Ok(()));
+                initial_sent = true;
+            } else if is_reconnecting {
+                clear_disconnect_warning(&warning, label);
+                is_reconnecting = false;
+            }
 
-                    if !clock.is_paused() && frames > 0 {
-                        let mut q = sample_queue.lock();
-                        if is_silent {
-                            for _ in 0..(frames * 2) {
-                                if q.len() < max_queue_samples {
-                                    q.push_back(0.0);
-                                }
-                            }
-                        } else {
-                            let slice = std::slice::from_raw_parts(
-                                data_ptr as *const f32,
-                                frames * ch_usize,
-                            );
-                            for f_idx in 0..frames {
-                                let base = f_idx * ch_usize;
-                                let raw_l = slice[base] * pre_gain;
-                                let raw_r = if ch_usize >= 2 {
-                                    slice[base + 1] * pre_gain
-                                } else {
-                                    raw_l
-                                };
-                                let left = raw_l.clamp(-1.0, 1.0);
-                                let right = raw_r.clamp(-1.0, 1.0);
-                                let abs_l = left.abs();
-                                let abs_r = right.abs();
-                                if abs_l > local_peak {
-                                    local_peak = abs_l;
-                                }
-                                if abs_r > local_peak {
-                                    local_peak = abs_r;
-                                }
-                                if q.len() + 2 <= max_queue_samples {
-                                    q.push_back(left);
-                                    q.push_back(right);
+            let ch_usize = (dev_channels as usize).max(1);
+            let mut disconnected = false;
+            let mut consecutive_buffer_errors = 0u32;
+
+            while !stop_flag.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+
+                // Top up silent keepalive renderer if active; treat error as endpoint disconnect
+                if let Some((ref ka_client, ref ka_render, buf_size)) = keepalive {
+                    match ka_client.GetCurrentPadding() {
+                        Ok(padding) => {
+                            let avail = buf_size.saturating_sub(padding);
+                            if avail > 0 {
+                                if ka_render.GetBuffer(avail).is_ok() {
+                                    let _ = ka_render
+                                        .ReleaseBuffer(avail, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
                                 }
                             }
                         }
+                        Err(e) => {
+                            set_disconnect_warning(&warning, label, &format!("{}", e));
+                            disconnected = true;
+                            break;
+                        }
                     }
+                }
 
-                    let _ = capture_client.ReleaseBuffer(num_frames);
-                } else {
+                let mut local_peak = 0.0f32;
+                let mut had_packets = false;
+
+                loop {
+                    let packet_size = match capture_client.GetNextPacketSize() {
+                        Ok(s) => s,
+                        Err(e) => {
+                            set_disconnect_warning(&warning, label, &format!("{}", e));
+                            disconnected = true;
+                            break;
+                        }
+                    };
+
+                    if packet_size == 0 {
+                        break;
+                    }
+                    had_packets = true;
+
+                    let mut data_ptr = std::ptr::null_mut();
+                    let mut num_frames = 0u32;
+                    let mut dw_flags = 0u32;
+
+                    match capture_client.GetBuffer(
+                        &mut data_ptr,
+                        &mut num_frames,
+                        &mut dw_flags,
+                        None,
+                        None,
+                    ) {
+                        Ok(()) => {
+                            consecutive_buffer_errors = 0;
+                            let frames = num_frames as usize;
+                            let is_silent = (dw_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
+                                || data_ptr.is_null();
+
+                            if !clock.is_paused() && frames > 0 {
+                                let mut q = sample_queue.lock();
+                                if is_silent {
+                                    for _ in 0..(frames * 2) {
+                                        if q.len() < max_queue_samples {
+                                            q.push_back(0.0);
+                                        }
+                                    }
+                                } else {
+                                    let slice = std::slice::from_raw_parts(
+                                        data_ptr as *const f32,
+                                        frames * ch_usize,
+                                    );
+                                    for f_idx in 0..frames {
+                                        let base = f_idx * ch_usize;
+                                        let raw_l = slice[base] * pre_gain;
+                                        let raw_r = if ch_usize >= 2 {
+                                            slice[base + 1] * pre_gain
+                                        } else {
+                                            raw_l
+                                        };
+                                        let left = raw_l.clamp(-1.0, 1.0);
+                                        let right = raw_r.clamp(-1.0, 1.0);
+                                        let abs_l = left.abs();
+                                        let abs_r = right.abs();
+                                        if abs_l > local_peak {
+                                            local_peak = abs_l;
+                                        }
+                                        if abs_r > local_peak {
+                                            local_peak = abs_r;
+                                        }
+                                        if q.len() + 2 <= max_queue_samples {
+                                            q.push_back(left);
+                                            q.push_back(right);
+                                        }
+                                    }
+                                }
+                            }
+
+                            let _ = capture_client.ReleaseBuffer(num_frames);
+                        }
+                        Err(e) => {
+                            consecutive_buffer_errors = consecutive_buffer_errors.saturating_add(1);
+                            if consecutive_buffer_errors >= 5 {
+                                set_disconnect_warning(&warning, label, &format!("{}", e));
+                                disconnected = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if disconnected {
                     break;
+                }
+
+                if had_packets {
+                    let prev = f32::from_bits(peak_bits.load(Ordering::Relaxed));
+                    let merged = local_peak.max(prev * 0.75).clamp(0.0, 1.0);
+                    peak_bits.store(merged.to_bits(), Ordering::Relaxed);
+                } else {
+                    let prev = f32::from_bits(peak_bits.load(Ordering::Relaxed));
+                    peak_bits.store((prev * 0.85).to_bits(), Ordering::Relaxed);
                 }
             }
 
-            if had_packets {
-                let prev = f32::from_bits(peak_bits.load(Ordering::Relaxed));
-                let merged = local_peak.max(prev * 0.75).clamp(0.0, 1.0);
-                peak_bits.store(merged.to_bits(), Ordering::Relaxed);
-            } else {
-                let prev = f32::from_bits(peak_bits.load(Ordering::Relaxed));
-                peak_bits.store((prev * 0.85).to_bits(), Ordering::Relaxed);
+            let _ = client.Stop();
+            if let Some((ref ka_client, _, _)) = keepalive {
+                let _ = ka_client.Stop();
             }
+            {
+                let mut ids = active_ids.lock();
+                ids.retain(|x| x != &device_id);
+            }
+            peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+
+            if disconnected && !stop_flag.load(Ordering::Relaxed) {
+                is_reconnecting = true;
+                if sleep_with_stop(&stop_flag, 350) {
+                    break;
+                }
+                continue;
+            }
+
+            break;
         }
 
-        let _ = client.Stop();
-        if let Some((ref ka_client, _, _)) = keepalive {
-            let _ = ka_client.Stop();
-        }
         CoUninitialize();
     }
 }

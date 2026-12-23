@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.1] - 2026-12-23
+
+### Fixed
+- **Automatic WASAPI Audio Reconnect on Mid-Recording Disconnect (`src-tauri/src/audio/mod.rs`)**:
+  - Previously, if a microphone or headset/speaker disconnected mid-recording (e.g. Bluetooth headset powered off or USB mic unplugged), `GetNextPacketSize()` returned an error and permanently exited the capture thread — causing both PC and mic audio to stay silent even after reconnecting.
+  - Capture workers now automatically recover and reconnect every 350ms, cleanly handling `GetNextPacketSize()`, `GetBuffer()`, and loopback keepalive renderer disconnects.
+  - Tracks currently active device IDs per flow (`active_sys_ids`, `active_mic_ids`) so reconnect falls back to the current system default endpoint without double-capturing any device, and seamlessly re-attaches when the original device returns.
+  - Clears disconnect warnings automatically once audio resumes.
+
+---
+
 ## [1.1.0] - 2026-12-23
 
 ### Added
