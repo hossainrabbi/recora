@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.17.0] - 2026-12-23
+
+### Added
+- **Built-in Video Player Modal (`src/App.tsx`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`)**:
+  - Enabled Tauri `protocol-asset` so clicking any recording thumbnail or **Play** opens a sleek in-app video player right inside Recora.
+  - Includes instant actions right below the player: **Trim**, **Export**, **Folder**, and **Open Externally**.
+
+---
+
 ## [1.16.0] - 2026-12-23
 
 ### Added
