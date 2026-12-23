@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.15.0] - 2026-12-23
+
+### Added
+- **Auto-Update Checker (`src/App.tsx`, `src/types.ts`)**:
+  - Checks GitHub Releases (`hossainrabbi/recora`) silently on startup and displays a non-intrusive download banner when a newer release is available. Also adds a **Check Updates** button in **Settings**.
+- **Push-to-Talk & Global Hotkey Options (`src-tauri/src/lib.rs`, `src-tauri/src/storage/mod.rs`, `src/App.tsx`)**:
+  - Optional Push-to-Talk mode (`F11`, `F12`, `F6`, `Ctrl+Shift+M`): hold the key to unmute the microphone live during recording, release to mute.
+- **Live Recording Chapter Markers (`src/App.tsx`)**:
+  - Drop timestamped chapter marker pins with a **Flag** button during active recording.
+
+---
+
 ## [1.14.0] - 2026-12-23
 
 ### Added

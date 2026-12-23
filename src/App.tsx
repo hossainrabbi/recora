@@ -28,9 +28,11 @@ import {
   ChevronUp,
   Scissors,
   Camera,
+  Flag,
 } from "lucide-react";
 import { api } from "./api";
 import {
+  APP_VERSION,
   AppSettings,
   AudioDeviceInfo,
   AudioLevels,
@@ -40,6 +42,7 @@ import {
   ExportProgressEvent,
   formatBytes,
   formatDuration,
+  isNewerVersion,
   MonitorInfo,
   PerformanceMetrics,
   QualityPreset,
@@ -154,6 +157,9 @@ export const App: React.FC = () => {
   const [micNoiseSuppression, setMicNoiseSuppression] = useState<boolean>(false);
   const [normalizeAudio, setNormalizeAudio] = useState<boolean>(false);
   const [isTakingShot, setIsTakingShot] = useState<boolean>(false);
+  const [updateInfo, setUpdateInfo] = useState<{ tag: string; url: string } | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
+  const [markers, setMarkers] = useState<number[]>([]);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [recoverableIds, setRecoverableIds] = useState<string[]>([]);
   const [isRecovering, setIsRecovering] = useState<boolean>(false);
@@ -284,6 +290,13 @@ export const App: React.FC = () => {
   const selectedMonitorRef = useRef<number | null>(null);
   const startRecordingRef = useRef<() => Promise<void>>(async () => {});
   const stopRecordingRef = useRef<() => Promise<void>>(async () => {});
+  const pttAudioRef = useRef<{ isRecActive: boolean; hasMic: boolean; sysVol: number; micVol: number; sysMuted: boolean }>({
+    isRecActive: false,
+    hasMic: false,
+    sysVol: 1,
+    micVol: 1,
+    sysMuted: false,
+  });
   selectedMonitorRef.current = selectedMonitorHandle;
 
   // Listen to backend Tauri events (registered once to prevent churn/duplicate triggers)
@@ -384,6 +397,21 @@ export const App: React.FC = () => {
       })
     );
 
+    register(
+      listen<boolean>("push-to-talk-changed", (ev) => {
+        const ctx = pttAudioRef.current;
+        if (!ctx.isRecActive || !ctx.hasMic) return;
+        const muted = !ev.payload;
+        setMicMutedLive(muted);
+        api
+          .updateLiveAudioVolumes(
+            ctx.sysMuted ? 0 : ctx.sysVol,
+            muted ? 0 : ctx.micVol
+          )
+          .catch(() => {});
+      })
+    );
+
     return () => {
       disposed = true;
       unlistenFns.forEach((fn) => fn());
@@ -435,10 +463,44 @@ export const App: React.FC = () => {
     }
   };
 
+  const checkForUpdates = useCallback(async (manual = false) => {
+    if (manual) setIsCheckingUpdate(true);
+    try {
+      const res = await fetch(
+        "https://api.github.com/repos/hossainrabbi/recora/releases/latest"
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const tag = String(data?.tag_name || "");
+      const url = String(
+        data?.html_url || "https://github.com/hossainrabbi/recora/releases/latest"
+      );
+      if (tag && isNewerVersion(tag, APP_VERSION)) {
+        setUpdateInfo({ tag, url });
+      } else if (manual) {
+        setBanner({
+          type: "success",
+          text: `You're up to date (Recora v${APP_VERSION}).`,
+        });
+      }
+    } catch {
+      if (manual) {
+        setBanner({ type: "info", text: "Could not reach GitHub to check updates." });
+      }
+    } finally {
+      if (manual) setIsCheckingUpdate(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkForUpdates(false);
+  }, [checkForUpdates]);
+
   const beginActualRecording = async () => {
     setBanner(null);
     setMicMutedLive(false);
     setSysMutedLive(false);
+    setMarkers([]);
     autoStopTriggeredRef.current = false;
     setIsStarting(true);
     try {
@@ -689,6 +751,14 @@ export const App: React.FC = () => {
     ? recStatus.has_system_audio && !sysMutedLive
     : isSystemAudioEnabled;
 
+  pttAudioRef.current = {
+    isRecActive,
+    hasMic: recStatus.has_mic_audio,
+    sysVol: sysVolume,
+    micVol: micVolume,
+    sysMuted: sysMutedLive,
+  };
+
   return (
     <div className="flex h-screen w-screen bg-[#0b0b0d] text-zinc-100 select-none overflow-hidden">
       {/* Minimal Left Sidebar (Linear / Raycast Native Desktop Style) */}
@@ -792,13 +862,38 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.14.0
+            v{APP_VERSION}
           </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col min-h-0 px-6 py-5 overflow-hidden">
+        {/* Update Available Banner */}
+        {updateInfo && (
+          <div className="mb-3 px-3.5 py-2 rounded-lg border bg-sky-950/40 border-sky-500/35 text-sky-100 text-xs flex items-center justify-between gap-3 shrink-0 animate-fade-in">
+            <span>
+              New version <strong className="font-mono">{updateInfo.tag}</strong> is available on GitHub (current: v{APP_VERSION}).
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={updateInfo.url}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2.5 py-1 rounded-md bg-sky-500 hover:bg-sky-400 text-black font-semibold"
+              >
+                Download
+              </a>
+              <button
+                onClick={() => setUpdateInfo(null)}
+                className="text-sky-300 hover:text-white px-1"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Crash Recovery Banner */}
         {recoverableIds.length > 0 && !isRecActive && (
           <div className="mb-3 px-3.5 py-2.5 rounded-lg border bg-amber-950/40 border-amber-500/35 text-amber-100 text-xs flex items-center justify-between gap-3 shrink-0 animate-fade-in">
@@ -1228,6 +1323,25 @@ export const App: React.FC = () => {
                       <div className="px-3.5 py-1.5 rounded-xl bg-black/45 border border-white/10 font-mono text-base font-bold text-white tabular-nums">
                         {formatDuration(recStatus.elapsed_seconds)}
                       </div>
+
+                      <button
+                        disabled={isStopping}
+                        onClick={() => {
+                          const sec = Math.max(0, Math.floor(recStatus.elapsed_seconds));
+                          setMarkers((prev) => [...prev, sec]);
+                          setBanner({
+                            type: "info",
+                            text: `Chapter marker added at ${formatDuration(sec).split(".")[0]}`,
+                          });
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-50 border border-white/10 text-zinc-200 text-xs transition"
+                        title="Add timestamped chapter marker"
+                      >
+                        <Flag className="w-3.5 h-3.5 text-sky-400" />
+                        {markers.length > 0 && (
+                          <span className="font-mono text-[11px]">{markers.length}</span>
+                        )}
+                      </button>
 
                       <button
                         disabled={isStopping}
@@ -1944,6 +2058,44 @@ export const App: React.FC = () => {
                   </select>
                 </div>
               </div>
+              <div className="pt-2 border-t border-[#242429] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.shortcuts.push_to_talk_enabled ?? false}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        shortcuts: {
+                          ...settings.shortcuts,
+                          push_to_talk_enabled: e.target.checked,
+                        },
+                      })
+                    }
+                    className="rounded accent-emerald-500"
+                  />
+                  <span>Enable Push-to-Talk (hold key to unmute mic)</span>
+                </label>
+                <select
+                  value={settings.shortcuts.push_to_talk_key ?? "F11"}
+                  disabled={!(settings.shortcuts.push_to_talk_enabled ?? false)}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      shortcuts: {
+                        ...settings.shortcuts,
+                        push_to_talk_key: e.target.value,
+                      },
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 font-mono disabled:opacity-40"
+                >
+                  <option value="F11">F11</option>
+                  <option value="F12">F12</option>
+                  <option value="F6">F6</option>
+                  <option value="Ctrl+Shift+M">Ctrl+Shift+M</option>
+                </select>
+              </div>
             </div>
 
             {/* Defaults & Behavior */}
@@ -2050,7 +2202,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.14.0</span>
+                  <span>Recora v{APP_VERSION}</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available
@@ -2065,26 +2217,35 @@ export const App: React.FC = () => {
                   Encoder: <span className="font-mono text-slate-300">{capabilities.recommended_h264}</span>
                 </div>
               </div>
-              <button
-                disabled={isCleaningTemp || isRecActive}
-                onClick={async () => {
-                  setIsCleaningTemp(true);
-                  try {
-                    const freed = await api.cleanTempFiles();
-                    setBanner({
-                      type: "success",
-                      text: `Cleaned temporary files (${formatBytes(freed)} freed).`,
-                    });
-                  } catch (err: any) {
-                    setBanner({ type: "error", text: String(err) });
-                  } finally {
-                    setIsCleaningTemp(false);
-                  }
-                }}
-                className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-50 border border-white/10 text-slate-200 font-medium transition"
-              >
-                {isCleaningTemp ? "Cleaning..." : "Clean Temp Files"}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={isCheckingUpdate}
+                  onClick={() => void checkForUpdates(true)}
+                  className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-50 border border-white/10 text-slate-200 font-medium transition"
+                >
+                  {isCheckingUpdate ? "Checking..." : "Check Updates"}
+                </button>
+                <button
+                  disabled={isCleaningTemp || isRecActive}
+                  onClick={async () => {
+                    setIsCleaningTemp(true);
+                    try {
+                      const freed = await api.cleanTempFiles();
+                      setBanner({
+                        type: "success",
+                        text: `Cleaned temporary files (${formatBytes(freed)} freed).`,
+                      });
+                    } catch (err: any) {
+                      setBanner({ type: "error", text: String(err) });
+                    } finally {
+                      setIsCleaningTemp(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-50 border border-white/10 text-slate-200 font-medium transition"
+                >
+                  {isCleaningTemp ? "Cleaning..." : "Clean Temp Files"}
+                </button>
+              </div>
             </div>
           </div>
         )}

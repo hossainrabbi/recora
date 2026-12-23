@@ -390,6 +390,7 @@ fn spawn_global_shortcut_listener(app: AppHandle) {
         let mut prev_start_stop = false;
         let mut prev_pause_resume = false;
         let mut prev_cancel = false;
+        let mut prev_ptt = false;
 
         loop {
             std::thread::sleep(Duration::from_millis(45));
@@ -412,6 +413,17 @@ fn spawn_global_shortcut_listener(app: AppHandle) {
                     let _ = overlay.close();
                     let _ = app.emit("global-shortcut-triggered", "cancel_region");
                 }
+            }
+
+            if shortcuts.push_to_talk_enabled {
+                let ptt_down = is_shortcut_pressed(&shortcuts.push_to_talk_key);
+                if ptt_down != prev_ptt {
+                    let _ = app.emit("push-to-talk-changed", ptt_down);
+                    prev_ptt = ptt_down;
+                }
+            } else if prev_ptt {
+                let _ = app.emit("push-to-talk-changed", false);
+                prev_ptt = false;
             }
 
             prev_start_stop = start_down;

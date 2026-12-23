@@ -36,11 +36,19 @@ pub enum QualityPreset {
     Compact,
 }
 
+fn default_ptt_key() -> String {
+    "F11".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShortcutSettings {
     pub start_stop: String,
     pub pause_resume: String,
     pub cancel_region: String,
+    #[serde(default)]
+    pub push_to_talk_enabled: bool,
+    #[serde(default = "default_ptt_key")]
+    pub push_to_talk_key: String,
 }
 
 impl Default for ShortcutSettings {
@@ -49,6 +57,8 @@ impl Default for ShortcutSettings {
             start_stop: "F9".to_string(),
             pause_resume: "F10".to_string(),
             cancel_region: "Escape".to_string(),
+            push_to_talk_enabled: false,
+            push_to_talk_key: default_ptt_key(),
         }
     }
 }

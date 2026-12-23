@@ -76,6 +76,8 @@ export interface ShortcutSettings {
   start_stop: string;
   pause_resume: string;
   cancel_region: string;
+  push_to_talk_enabled?: boolean;
+  push_to_talk_key?: string;
 }
 
 export interface AppSettings {
@@ -279,6 +281,27 @@ export const UI_LABELS: Record<
     customRegion: "Auswahlbereich",
   },
 };
+
+export const APP_VERSION = "1.15.0";
+
+export function isNewerVersion(latestTag: string, currentVersion: string): boolean {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+  const a = clean(latestTag);
+  const b = clean(currentVersion);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return false;
+}
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
