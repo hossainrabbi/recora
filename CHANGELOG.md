@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.19.0] - 2026-12-23
+
+### Added
+- **Floating Webcam Overlay (Picture-in-Picture) (`src/components/WebcamOverlay.tsx`, `src-tauri/src/commands/mod.rs`, `src/App.tsx`)**:
+  - Added a one-click **`Cam`** toggle button in the Record toolbar that launches a draggable, resizable, always-on-top live webcam bubble (automatically captured on screen recordings just like Loom).
+  - Hover over the webcam bubble to switch between **Circle / Rounded Square**, **Flip Horizontally**, or **Close**.
+
+---
+
 ## [1.18.0] - 2026-12-23
 
 ### Added

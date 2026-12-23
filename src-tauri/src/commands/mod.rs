@@ -934,3 +934,29 @@ pub fn close_indicator_window(app: &AppHandle) {
         let _ = win.close();
     }
 }
+
+#[tauri::command]
+pub async fn toggle_webcam_overlay(app: AppHandle, open: bool) -> Result<bool, String> {
+    if !open {
+        if let Some(win) = app.get_webview_window("webcam-overlay") {
+            let _ = win.close();
+        }
+        return Ok(false);
+    }
+    if app.get_webview_window("webcam-overlay").is_some() {
+        return Ok(true);
+    }
+    let url = tauri::WebviewUrl::App("index.html?window=webcam-overlay".into());
+    tauri::WebviewWindowBuilder::new(&app, "webcam-overlay", url)
+        .title("Recora Webcam")
+        .inner_size(220.0, 220.0)
+        .resizable(true)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .position(40.0, 500.0)
+        .build()
+        .map_err(|e| format!("Failed to open webcam overlay: {}", e))?;
+    Ok(true)
+}

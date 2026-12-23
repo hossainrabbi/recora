@@ -160,6 +160,7 @@ export const App: React.FC = () => {
   const [micNoiseSuppression, setMicNoiseSuppression] = useState<boolean>(false);
   const [normalizeAudio, setNormalizeAudio] = useState<boolean>(false);
   const [isTakingShot, setIsTakingShot] = useState<boolean>(false);
+  const [webcamOpen, setWebcamOpen] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{ tag: string; url: string } | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
   const [markers, setMarkers] = useState<number[]>([]);
@@ -1147,6 +1148,27 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <button
+                onClick={async () => {
+                  const next = !webcamOpen;
+                  try {
+                    const opened = await api.toggleWebcamOverlay(next);
+                    setWebcamOpen(opened);
+                  } catch (err: any) {
+                    setBanner({ type: "error", text: String(err) });
+                  }
+                }}
+                className={`px-2.5 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 shrink-0 transition ${
+                  webcamOpen
+                    ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
+                    : "bg-surface-800 hover:bg-surface-700 border-slate-700 text-slate-300"
+                }`}
+                title="Toggle floating draggable webcam PiP bubble"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Cam</span>
+              </button>
 
               <button
                 disabled={isTakingShot || isRecActive}

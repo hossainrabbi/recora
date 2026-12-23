@@ -121,4 +121,6 @@ export const api = {
   confirmRegionSelection: (region: RegionRect) =>
     tauriInvoke<RegionRect>("confirm_region_selection", { region }),
   closeRegionSelectorOverlay: () => tauriInvoke<void>("close_region_selector_overlay"),
+  toggleWebcamOverlay: (open: boolean) =>
+    tauriInvoke<boolean>("toggle_webcam_overlay", { open }),
 };
