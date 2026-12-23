@@ -542,29 +542,31 @@ export const App: React.FC = () => {
   const activeSysLevel = isRecActive ? recStatus.system_level : idleAudioLevels.system_level;
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-surface-950 text-slate-100 select-none overflow-hidden">
-      {/* Clean Minimal Top Bar */}
-      <header className="h-14 px-6 bg-surface-900/90 border-b border-slate-800/80 flex items-center justify-between shrink-0">
+    <div className="flex flex-col h-screen w-screen text-slate-100 select-none overflow-hidden">
+      {/* Glass Minimal Top Bar */}
+      <header className="h-14 px-6 glass-bar flex items-center justify-between shrink-0">
         {/* Left: Brand */}
         <div className="flex items-center gap-2.5">
-          <img
-            src="/logo.png"
-            alt="Recora Logo"
-            className="w-8 h-8 rounded-xl shadow-sm object-contain"
-          />
-          <span className="font-semibold text-base tracking-tight text-white">
+          <div className="w-8 h-8 rounded-xl ring-1 ring-white/15 shadow-md shadow-blue-500/20 overflow-hidden bg-surface-900 flex items-center justify-center">
+            <img
+              src="/logo.png"
+              alt="Recora Logo"
+              className="w-8 h-8 object-contain"
+            />
+          </div>
+          <span className="font-semibold text-[15px] tracking-tight text-white">
             Recora
           </span>
         </div>
 
         {/* Center: Simple Navigation Pills */}
-        <nav className="flex items-center gap-1 bg-surface-950 p-1 rounded-xl border border-slate-800/90">
+        <nav className="flex items-center gap-1 bg-black/35 p-1 rounded-xl border border-white/[0.07] shadow-inner">
           <button
             onClick={() => setActiveTab("record")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
               activeTab === "record"
-                ? "bg-blue-600 text-white shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30"
+                : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
             }`}
           >
             <Video className="w-3.5 h-3.5" />
@@ -573,20 +575,20 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab("videos")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
               activeTab === "videos" || activeTab === "export"
-                ? "bg-blue-600 text-white shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30"
+                : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
             }`}
           >
             <Film className="w-3.5 h-3.5" />
             <span>Videos</span>
             {recordings.length > 0 && (
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
                   activeTab === "videos" || activeTab === "export"
                     ? "bg-white/20 text-white"
-                    : "bg-surface-800 text-slate-300"
+                    : "bg-white/[0.08] text-slate-300"
                 }`}
               >
                 {recordings.length}
@@ -596,10 +598,10 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab("settings")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
               activeTab === "settings"
-                ? "bg-blue-600 text-white shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30"
+                : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
             }`}
           >
             <SettingsIcon className="w-3.5 h-3.5" />
@@ -610,26 +612,32 @@ export const App: React.FC = () => {
         {/* Right: Quick Folder Button */}
         <div className="flex items-center gap-2.5">
           {isRecActive && (
-            <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-red-500/15 border border-red-500/40 text-xs">
+            <div
+              className={`flex items-center gap-2 px-3 py-1 rounded-full border text-xs backdrop-blur-md ${
+                recStatus.state === "paused"
+                  ? "bg-amber-500/15 border-amber-400/40 shadow-sm shadow-amber-500/20"
+                  : "bg-rose-500/15 border-rose-400/40 shadow-sm shadow-rose-500/25"
+              }`}
+            >
               <span
                 className={`w-2 h-2 rounded-full ${
                   recStatus.state === "paused"
                     ? "bg-amber-400"
-                    : "bg-red-500 animate-record-dot"
+                    : "bg-rose-500 animate-record-dot"
                 }`}
               />
-              <span className="font-mono font-bold text-white">
+              <span className="font-mono font-bold text-white tabular-nums">
                 {formatDuration(recStatus.elapsed_seconds)}
               </span>
             </div>
           )}
           <button
             onClick={() => outputDir && api.openOutputFolder(outputDir)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700/70 text-xs text-slate-200 transition"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-200 transition"
             title="Open saved videos folder"
           >
             <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
-            <span>Open Folder</span>
+            <span>Folder</span>
           </button>
         </div>
       </header>
@@ -687,9 +695,9 @@ export const App: React.FC = () => {
 
         {/* ==================== TAB 1: RECORD (ULTRA SIMPLE & CLEAN) ==================== */}
         {activeTab === "record" && (
-          <div className="flex-1 flex flex-col gap-3.5 min-h-0">
+          <div className="flex-1 flex flex-col gap-3.5 min-h-0 animate-fade-in">
             {/* Single Compact Source Row: Mode Switch + Source Picker + Refresh */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 bg-surface-900 border border-slate-800/80 rounded-2xl p-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 glass-panel rounded-2xl p-2 shrink-0">
               <div className="flex items-center gap-1 bg-surface-950 p-1 rounded-xl border border-slate-800/80 shrink-0">
                 {[
                   { id: "display" as const, title: "Screen", icon: Monitor },
@@ -803,24 +811,55 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            {/* Center: Clean Screen Preview */}
-            <div className="relative flex-1 bg-surface-900 border border-slate-800/80 rounded-2xl overflow-hidden flex items-center justify-center min-h-[200px]">
+            {/* Center: Clean Studio Screen Preview */}
+            <div
+              className={`relative flex-1 rounded-2xl overflow-hidden flex items-center justify-center min-h-[200px] transition-all duration-300 ${
+                recStatus.state === "recording"
+                  ? "bg-black/60 ring-2 ring-rose-500/80 shadow-[0_0_40px_-10px_rgba(244,63,94,0.45)]"
+                  : recStatus.state === "paused"
+                  ? "bg-black/60 ring-2 ring-amber-400/75 shadow-[0_0_32px_-10px_rgba(251,191,36,0.35)]"
+                  : "glass-panel"
+              }`}
+            >
+              {isRecActive && (
+                <div
+                  className={`absolute top-3 left-3 z-10 flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-semibold tracking-wide backdrop-blur-md border ${
+                    recStatus.state === "paused"
+                      ? "bg-amber-500/20 border-amber-400/40 text-amber-200"
+                      : "bg-rose-500/20 border-rose-400/40 text-rose-100"
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      recStatus.state === "paused"
+                        ? "bg-amber-400"
+                        : "bg-rose-500 animate-record-dot"
+                    }`}
+                  />
+                  <span>{recStatus.state === "paused" ? "PAUSED" : "REC • LIVE"}</span>
+                </div>
+              )}
+              <div className="absolute bottom-3 right-3 z-10 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-[10px] font-mono text-slate-300">
+                {resolution === "source" ? "Original" : resolution.toUpperCase()} • {fps} FPS
+              </div>
               {previewDataUrl ? (
                 <img
                   src={previewDataUrl}
                   alt="Screen Preview"
-                  className="max-h-full max-w-full object-contain p-2"
+                  className="max-h-full max-w-full object-contain p-2.5 rounded-xl drop-shadow-2xl"
                 />
               ) : (
-                <div className="text-xs text-slate-500 flex flex-col items-center gap-2">
-                  <Monitor className="w-8 h-8 text-slate-700" />
-                  <span>Click "Refresh Preview" to see screen snapshot</span>
+                <div className="text-xs text-slate-500 flex flex-col items-center gap-2.5">
+                  <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center">
+                    <Monitor className="w-6 h-6 text-slate-500" />
+                  </div>
+                  <span>Click refresh to load screen preview</span>
                 </div>
               )}
             </div>
 
             {/* Bottom Essential Control Dock */}
-            <div className="bg-surface-900 border border-slate-800/90 rounded-2xl px-4 py-3 space-y-3 shrink-0">
+            <div className="glass-panel rounded-2xl px-4 py-3 space-y-3 shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 {/* Left: Only essential Audio Toggles + More */}
                 <div className="flex flex-wrap items-center gap-2">
@@ -888,23 +927,26 @@ export const App: React.FC = () => {
                     <button
                       disabled={isStarting}
                       onClick={handleStartRecording}
-                      className="flex items-center gap-2.5 px-7 py-3 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white font-semibold text-sm shadow-lg shadow-red-600/25 transition active:scale-[0.99]"
+                      className="btn-record flex items-center gap-2.5 px-7 py-2.5 rounded-xl disabled:opacity-60 text-white font-semibold text-sm transition-all duration-150 active:scale-[0.97]"
                     >
-                      <span className="w-3 h-3 rounded-full bg-white animate-pulse" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-white shadow-sm animate-pulse" />
                       {isStarting
                         ? "Starting..."
-                        : `Start Recording (${settings?.shortcuts.start_stop || "F9"})`}
+                        : `Start Recording`}
+                      <span className="ml-1 px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-mono font-medium">
+                        {settings?.shortcuts.start_stop || "F9"}
+                      </span>
                     </button>
                   ) : (
                     <div className="flex items-center gap-2.5">
-                      <div className="px-3 py-1.5 rounded-xl bg-surface-950 border border-slate-800 font-mono text-lg font-bold text-white">
+                      <div className="px-3.5 py-1.5 rounded-xl bg-black/45 border border-white/10 font-mono text-base font-bold text-white tabular-nums">
                         {formatDuration(recStatus.elapsed_seconds)}
                       </div>
 
                       <button
                         disabled={isStopping}
                         onClick={handlePauseOrResume}
-                        className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-surface-800 hover:bg-surface-700 disabled:opacity-50 border border-slate-700 text-slate-100 text-xs font-semibold transition"
+                        className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-50 border border-white/10 text-slate-100 text-xs font-semibold transition active:scale-[0.98]"
                       >
                         {recStatus.state === "paused" ? (
                           <>
@@ -922,9 +964,9 @@ export const App: React.FC = () => {
                       <button
                         disabled={isStopping}
                         onClick={handleStopRecording}
-                        className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white text-xs font-semibold shadow-lg transition"
+                        className="btn-record flex items-center gap-2 px-5 py-2.5 rounded-xl disabled:opacity-60 text-white text-xs font-semibold transition active:scale-[0.98]"
                       >
-                        <Square className="w-4 h-4 fill-current" />
+                        <Square className="w-3.5 h-3.5 fill-current" />
                         {isStopping ? "Saving..." : "Stop & Save"}
                       </button>
                     </div>
@@ -934,7 +976,7 @@ export const App: React.FC = () => {
 
               {/* Collapsible Audio Device & Quality Options Drawer */}
               {showAdvancedOptions && (
-                <div className="pt-3 border-t border-slate-800/90 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div className="pt-3 border-t border-white/[0.07] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs animate-fade-in">
                   {/* Microphone Device & Volume */}
                   <div className="space-y-1.5">
                     <div className="flex justify-between items-center text-slate-400">
@@ -1174,15 +1216,15 @@ export const App: React.FC = () => {
                 {recordings.map((rec) => (
                   <div
                     key={rec.id}
-                    className="bg-surface-900 border border-slate-800/90 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-slate-700 transition group"
+                    className="glass-panel rounded-2xl overflow-hidden flex flex-col justify-between hover:-translate-y-0.5 hover:border-white/20 hover:shadow-2xl transition-all duration-200 group"
                   >
                     <div>
-                      <div className="aspect-video bg-surface-950 relative overflow-hidden flex items-center justify-center border-b border-slate-800">
+                      <div className="aspect-video bg-black/50 relative overflow-hidden flex items-center justify-center border-b border-white/[0.06]">
                         {rec.thumbnail_data_url ? (
                           <img
                             src={rec.thumbnail_data_url}
                             alt={rec.filename}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                           />
                         ) : (
                           <Film className="w-10 h-10 text-slate-700" />

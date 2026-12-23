@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.0] - 2026-12-23
+
+### Changed
+- **Modern Glassmorphic UI & UX Polish (`src/index.css`, `src/App.tsx`)**:
+  - Added layered dark ambient canvas lighting, translucent frosted glass panels (`.glass-panel`, `.glass-bar`), subtle inner top highlights, and crisp focus rings.
+  - Added a live **glowing recording border** around the preview stage (rose while recording, amber when paused), a **`REC • LIVE`** / **`PAUSED`** corner pill, and a compact resolution/FPS badge.
+  - Upgraded the **Start Recording** and **Stop & Save** buttons with a luminous crimson gradient, inline shortcut badge (`F9`), and tactile press animations.
+  - Added smooth fade-in transitions, hover card elevation, and subtle thumbnail zoom in the **Videos** library.
+
+---
+
 ## [1.3.0] - 2026-12-23
 
 ### Changed

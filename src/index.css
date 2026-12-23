@@ -7,22 +7,72 @@
     box-sizing: border-box;
   }
 
+  body {
+    background-color: #07080d;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(59, 130, 246, 0.14), transparent 60%),
+      radial-gradient(ellipse 60% 40% at 85% 110%, rgba(16, 185, 129, 0.06), transparent 55%);
+    color: #f1f5f9;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  select:focus,
+  input:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+    border-color: rgba(96, 165, 250, 0.7);
+  }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
 
   ::-webkit-scrollbar-track {
-    background: #0F1117;
+    background: transparent;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #232838;
+    background: rgba(148, 163, 184, 0.22);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #3B82F6;
+    background: rgba(96, 165, 250, 0.55);
+  }
+}
+
+@layer components {
+  .glass-panel {
+    background: rgba(15, 18, 27, 0.76);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.05),
+      0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  }
+
+  .glass-bar {
+    background: rgba(11, 13, 20, 0.78);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .btn-record {
+    background: linear-gradient(135deg, #f43f5e 0%, #dc2626 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.25),
+      0 8px 24px -6px rgba(239, 68, 68, 0.55);
+  }
+
+  .btn-record:hover:not(:disabled) {
+    background: linear-gradient(135deg, #fb7185 0%, #ef4444 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      0 10px 28px -6px rgba(239, 68, 68, 0.7);
   }
 }
 
@@ -32,11 +82,30 @@
     transform: scale(1);
   }
   50% {
-    opacity: 0.45;
-    transform: scale(0.92);
+    opacity: 0.4;
+    transform: scale(0.88);
+  }
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 .animate-record-dot {
-  animation: pulse-record 1.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation: pulse-record 1.35s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-fade-in {
+  animation: fade-in-up 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
