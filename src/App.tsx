@@ -721,7 +721,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.7.0
+            v1.8.0
           </div>
         </div>
       </aside>
@@ -843,28 +843,36 @@ export const App: React.FC = () => {
                 )}
 
                 {mode === "window" && (
-                  <select
-                    disabled={isRecActive}
-                    value={selectedWindowHwnd ?? ""}
-                    onChange={(e) => {
-                      const h = Number(e.target.value);
-                      setSelectedWindowHwnd(h);
-                      api
-                        .getSourcePreview("window", null, h, null)
-                        .then(setPreviewDataUrl)
-                        .catch((err) =>
-                          setBanner({ type: "error", text: String(err) })
-                        );
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 truncate"
-                  >
-                    {windows.map((w) => (
-                      <option key={w.hwnd} value={w.hwnd} disabled={w.is_protected}>
-                        {w.title} — {w.process_name}
-                        {w.is_minimized ? " [Minimized]" : ""}
-                      </option>
-                    ))}
-                  </select>
+                  <>
+                    <select
+                      disabled={isRecActive}
+                      value={selectedWindowHwnd ?? ""}
+                      onChange={(e) => {
+                        const h = Number(e.target.value);
+                        setSelectedWindowHwnd(h);
+                        api
+                          .getSourcePreview("window", null, h, null)
+                          .then(setPreviewDataUrl)
+                          .catch((err) =>
+                            setBanner({ type: "error", text: String(err) })
+                          );
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 truncate"
+                    >
+                      {windows.map((w) => (
+                        <option key={w.hwnd} value={w.hwnd} disabled={w.is_protected}>
+                          {w.title} — {w.process_name}
+                          {w.is_minimized ? " [Minimized]" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      className="hidden sm:inline-flex items-center px-2 py-1 rounded-md bg-emerald-950/50 border border-emerald-500/30 text-[10px] font-medium text-emerald-300 shrink-0"
+                      title="Only audio from this selected application window will be recorded (Windows 10/11 Process Loopback)"
+                    >
+                      App audio only
+                    </span>
+                  </>
                 )}
 
                 {mode === "region" && (
@@ -1764,7 +1772,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.7.0</span>
+                  <span>Recora v1.8.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available

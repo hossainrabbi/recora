@@ -240,7 +240,7 @@ impl RecordingCoordinator {
         }
 
         // Determine capture source dimensions and initialize test capture
-        let (src_w, src_h, source_name, monitor_h, crop_box, win_hwnd, gdi_rect) =
+        let (src_w, src_h, source_name, monitor_h, crop_box, win_hwnd, win_pid, gdi_rect) =
             resolve_capture_target(&config)?;
 
         let session_id = uuid::Uuid::new_v4().to_string();
@@ -304,6 +304,7 @@ impl RecordingCoordinator {
                 want_mic,
                 config.system_device_id.clone(),
                 config.mic_device_id.clone(),
+                win_pid,
                 config.system_volume,
                 config.mic_volume,
             ) {
@@ -598,6 +599,7 @@ type CaptureTargetSpec = (
     Option<isize>,
     Option<(u32, u32, u32, u32)>,
     Option<isize>,
+    Option<u32>,
     Option<(i32, i32, u32, u32)>,
 );
 
@@ -625,6 +627,7 @@ fn resolve_capture_target(config: &StartRecordingConfig) -> Result<CaptureTarget
                 h,
                 mon.name,
                 Some(mon.handle),
+                None,
                 None,
                 None,
                 Some((mon.x, mon.y, w, h)),
@@ -661,6 +664,7 @@ fn resolve_capture_target(config: &StartRecordingConfig) -> Result<CaptureTarget
                     Some(m.handle),
                     Some((rel_x, rel_y, w, h)),
                     None,
+                    None,
                     Some((reg.x, reg.y, w, h)),
                 ))
             } else {
@@ -669,6 +673,7 @@ fn resolve_capture_target(config: &StartRecordingConfig) -> Result<CaptureTarget
                     w,
                     h,
                     source_name,
+                    None,
                     None,
                     None,
                     None,
@@ -704,7 +709,21 @@ fn resolve_capture_target(config: &StartRecordingConfig) -> Result<CaptureTarget
             let w = (win.width & !1).max(2);
             let h = (win.height & !1).max(2);
             let source_name = format!("{} ({})", win.title, win.process_name);
-            Ok((w, h, source_name, None, None, Some(hwnd_val), None))
+            let target_pid = if win.process_id > 0 {
+                Some(win.process_id)
+            } else {
+                None
+            };
+            Ok((
+                w,
+                h,
+                source_name,
+                None,
+                None,
+                Some(hwnd_val),
+                target_pid,
+                None,
+            ))
         }
     }
 }

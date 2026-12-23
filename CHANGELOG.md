@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.0] - 2026-12-23
+
+### Added
+- **Per-Window (Application-Only) Audio Capture (`src-tauri/src/audio/mod.rs`, `src-tauri/src/recording/mod.rs`)**:
+  - When recording in **Window** mode on Windows 10 (build 20348+) / Windows 11, Recora now uses native **Windows Process Loopback Capture** (`ActivateAudioInterfaceAsync` with `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK` and `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`).
+  - Only the selected window's process tree audio is recorded — audio from other apps, browser tabs, music players, or system notifications is excluded while you continue working in other windows.
+  - Because video capture uses `Windows.Graphics.Capture` directly on the target `HWND`, switching focus or covering the window with other apps continues recording the target window cleanly.
+  - Includes automatic reconnect on disconnect and graceful fallback to standard system loopback on older Windows versions.
+
+---
+
 ## [1.7.0] - 2026-12-23
 
 ### Added

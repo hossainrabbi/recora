@@ -12,15 +12,22 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use windows::{
-    core::PCWSTR,
+    core::{implement, Interface, PCWSTR, PROPVARIANT},
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
-            eCapture, eCommunications, eConsole, eMultimedia, eRender, IAudioCaptureClient,
-            IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
+            eCapture, eCommunications, eConsole, eMultimedia, eRender,
+            ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+            IActivateAudioInterfaceCompletionHandler,
+            IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
+            IAudioRenderClient, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
             MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+            AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, DEVICE_STATE_ACTIVE,
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -579,6 +586,7 @@ impl AudioSessionHandle {
         capture_mic: bool,
         preferred_sys_id: Option<String>,
         preferred_mic_id: Option<String>,
+        target_process_id: Option<u32>,
         initial_sys_vol: f32,
         initial_mic_vol: f32,
     ) -> Result<Self, String> {
@@ -620,7 +628,10 @@ impl AudioSessionHandle {
         };
 
         if capture_system {
-            for dev_id in target_sys_ids {
+            // When recording a specific application window on Windows 10 (20348+) / 11,
+            // use Process Loopback Capture to isolate ONLY that window's process tree audio!
+            #[cfg(windows)]
+            if let Some(target_pid) = target_process_id {
                 let q = Arc::new(Mutex::new(VecDeque::with_capacity(
                     TARGET_SAMPLE_RATE as usize * 4,
                 )));
@@ -630,26 +641,64 @@ impl AudioSessionHandle {
                 let q_c = q.clone();
                 let peak_c = sys_peak_bits.clone();
                 let warn_c = warning.clone();
-                let active_ids_c = active_sys_ids.clone();
 
                 let handle = thread::spawn(move || {
-                    run_wasapi_capture_worker(
-                        true,
-                        Some(dev_id),
+                    run_process_loopback_capture_worker(
+                        target_pid,
                         init_tx,
                         stop_c,
                         clock_c,
                         q_c,
                         peak_c,
                         warn_c,
-                        active_ids_c,
                     );
                 });
 
-                if let Ok(Ok(())) = init_rx.recv_timeout(Duration::from_millis(1500)) {
+                if let Ok(Ok(())) = init_rx.recv_timeout(Duration::from_millis(2500)) {
                     confirmed_system = true;
                     sys_queues.push(q);
                     capture_threads.push(handle);
+                } else {
+                    let _ = handle.join();
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = target_process_id;
+
+            // Fall back to standard system loopback capture when not in window mode
+            // or if per-process loopback is unavailable on older Windows builds.
+            if !confirmed_system {
+                for dev_id in target_sys_ids {
+                    let q = Arc::new(Mutex::new(VecDeque::with_capacity(
+                        TARGET_SAMPLE_RATE as usize * 4,
+                    )));
+                    let (init_tx, init_rx) = crossbeam_channel::bounded::<Result<(), String>>(1);
+                    let stop_c = stop_flag.clone();
+                    let clock_c = clock.clone();
+                    let q_c = q.clone();
+                    let peak_c = sys_peak_bits.clone();
+                    let warn_c = warning.clone();
+                    let active_ids_c = active_sys_ids.clone();
+
+                    let handle = thread::spawn(move || {
+                        run_wasapi_capture_worker(
+                            true,
+                            Some(dev_id),
+                            init_tx,
+                            stop_c,
+                            clock_c,
+                            q_c,
+                            peak_c,
+                            warn_c,
+                            active_ids_c,
+                        );
+                    });
+
+                    if let Ok(Ok(())) = init_rx.recv_timeout(Duration::from_millis(1500)) {
+                        confirmed_system = true;
+                        sys_queues.push(q);
+                        capture_threads.push(handle);
+                    }
                 }
             }
             if !confirmed_system {
@@ -904,6 +953,328 @@ fn clear_disconnect_warning(warning: &Mutex<Option<String>>, label: &str) {
         if current.starts_with(label) {
             *w = None;
         }
+    }
+}
+
+#[cfg(windows)]
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct ProcessLoopbackCompletionHandler {
+    tx: crossbeam_channel::Sender<Result<IAudioClient, String>>,
+}
+
+#[cfg(windows)]
+impl IActivateAudioInterfaceCompletionHandler_Impl for ProcessLoopbackCompletionHandler_Impl {
+    fn ActivateCompleted(
+        &self,
+        activate_operation: Option<&IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let Some(op) = activate_operation else {
+            let _ = self
+                .tx
+                .send(Err("Audio activation operation was null.".to_string()));
+            return Ok(());
+        };
+        unsafe {
+            let mut activate_hr = windows::core::HRESULT(0);
+            let mut activated_unknown: Option<windows::core::IUnknown> = None;
+            let res = op.GetActivateResult(&mut activate_hr, &mut activated_unknown);
+            if let Err(e) = res {
+                let _ = self
+                    .tx
+                    .send(Err(format!("GetActivateResult failed: {}", e)));
+                return Ok(());
+            }
+            if activate_hr.is_err() {
+                let _ = self.tx.send(Err(format!(
+                    "Process loopback activation failed: {:?}",
+                    activate_hr
+                )));
+                return Ok(());
+            }
+            match activated_unknown.and_then(|u| u.cast::<IAudioClient>().ok()) {
+                Some(client) => {
+                    let _ = self.tx.send(Ok(client));
+                }
+                None => {
+                    let _ = self
+                        .tx
+                        .send(Err("Activated interface was not IAudioClient.".to_string()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct RawBlobPropVariant {
+    vt: u16,
+    w_reserved1: u16,
+    w_reserved2: u16,
+    w_reserved3: u16,
+    cb_size: u32,
+    _pad: u32,
+    p_blob_data: *mut u8,
+}
+
+#[cfg(windows)]
+unsafe fn activate_process_loopback_client(target_pid: u32) -> Result<IAudioClient, String> {
+    let mut activation_params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: target_pid,
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+
+    let raw_prop = RawBlobPropVariant {
+        vt: 65, // VT_BLOB
+        w_reserved1: 0,
+        w_reserved2: 0,
+        w_reserved3: 0,
+        cb_size: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+        _pad: 0,
+        p_blob_data: &mut activation_params as *mut _ as *mut u8,
+    };
+
+    let (tx, rx) = crossbeam_channel::bounded::<Result<IAudioClient, String>>(1);
+    let handler: IActivateAudioInterfaceCompletionHandler =
+        ProcessLoopbackCompletionHandler { tx }.into();
+
+    let prop_ptr = &raw_prop as *const RawBlobPropVariant as *const PROPVARIANT;
+    let _op = ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        &IAudioClient::IID,
+        Some(prop_ptr),
+        &handler,
+    )
+    .map_err(|e| format!("ActivateAudioInterfaceAsync failed: {}", e))?;
+
+    rx.recv_timeout(Duration::from_millis(2000))
+        .map_err(|_| "Timed out activating per-window process loopback audio.".to_string())?
+}
+
+#[cfg(windows)]
+fn run_process_loopback_capture_worker(
+    target_pid: u32,
+    init_tx: crossbeam_channel::Sender<Result<(), String>>,
+    stop_flag: Arc<AtomicBool>,
+    clock: Arc<PauseAwareClock>,
+    sample_queue: Arc<Mutex<VecDeque<f32>>>,
+    peak_bits: Arc<AtomicU32>,
+    warning: Arc<Mutex<Option<String>>>,
+) {
+    let label = "Target window audio disconnected";
+    let max_queue_samples = (TARGET_SAMPLE_RATE as usize) * (TARGET_CHANNELS as usize) * 2;
+    let mut initial_sent = false;
+    let mut is_reconnecting = false;
+
+    let fmt = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
+        nChannels: TARGET_CHANNELS,
+        nSamplesPerSec: TARGET_SAMPLE_RATE,
+        nAvgBytesPerSec: TARGET_SAMPLE_RATE * (TARGET_CHANNELS as u32) * 4,
+        nBlockAlign: TARGET_CHANNELS * 4,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+        while !stop_flag.load(Ordering::Relaxed) {
+            let client = match activate_process_loopback_client(target_pid) {
+                Ok(c) => c,
+                Err(err) => {
+                    if !initial_sent {
+                        let _ = init_tx.send(Err(err));
+                        CoUninitialize();
+                        return;
+                    }
+                    set_disconnect_warning(&warning, label, "waiting for window audio");
+                    peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+                    if sleep_with_stop(&stop_flag, 350) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+                | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            if let Err(err) =
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &fmt, None)
+            {
+                let msg = format!("Process loopback Initialize failed: {}", err);
+                if !initial_sent {
+                    let _ = init_tx.send(Err(msg));
+                    CoUninitialize();
+                    return;
+                }
+                set_disconnect_warning(&warning, label, "re-initializing stream");
+                if sleep_with_stop(&stop_flag, 350) {
+                    break;
+                }
+                continue;
+            }
+
+            let capture_client: IAudioCaptureClient = match client.GetService() {
+                Ok(c) => c,
+                Err(err) => {
+                    let msg = format!("Process loopback GetService failed: {}", err);
+                    if !initial_sent {
+                        let _ = init_tx.send(Err(msg));
+                        CoUninitialize();
+                        return;
+                    }
+                    set_disconnect_warning(&warning, label, "waiting for audio service");
+                    if sleep_with_stop(&stop_flag, 350) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            if let Err(err) = client.Start() {
+                let msg = format!("Process loopback Start failed: {}", err);
+                if !initial_sent {
+                    let _ = init_tx.send(Err(msg));
+                    CoUninitialize();
+                    return;
+                }
+                set_disconnect_warning(&warning, label, "waiting to restart stream");
+                if sleep_with_stop(&stop_flag, 350) {
+                    break;
+                }
+                continue;
+            }
+
+            if !initial_sent {
+                let _ = init_tx.send(Ok(()));
+                initial_sent = true;
+            } else if is_reconnecting {
+                clear_disconnect_warning(&warning, label);
+                is_reconnecting = false;
+            }
+
+            let mut disconnected = false;
+            let mut consecutive_buffer_errors = 0u32;
+
+            while !stop_flag.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+
+                let mut local_peak = 0.0f32;
+                let mut had_packets = false;
+
+                loop {
+                    let packet_size = match capture_client.GetNextPacketSize() {
+                        Ok(s) => s,
+                        Err(e) => {
+                            set_disconnect_warning(&warning, label, &format!("{}", e));
+                            disconnected = true;
+                            break;
+                        }
+                    };
+
+                    if packet_size == 0 {
+                        break;
+                    }
+                    had_packets = true;
+
+                    let mut data_ptr = std::ptr::null_mut();
+                    let mut num_frames = 0u32;
+                    let mut dw_flags = 0u32;
+
+                    match capture_client.GetBuffer(
+                        &mut data_ptr,
+                        &mut num_frames,
+                        &mut dw_flags,
+                        None,
+                        None,
+                    ) {
+                        Ok(()) => {
+                            consecutive_buffer_errors = 0;
+                            let frames = num_frames as usize;
+                            let is_silent = (dw_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
+                                || data_ptr.is_null();
+
+                            if !clock.is_paused() && frames > 0 {
+                                let mut q = sample_queue.lock();
+                                if is_silent {
+                                    for _ in 0..(frames * 2) {
+                                        if q.len() < max_queue_samples {
+                                            q.push_back(0.0);
+                                        }
+                                    }
+                                } else {
+                                    let slice = std::slice::from_raw_parts(
+                                        data_ptr as *const f32,
+                                        frames * (TARGET_CHANNELS as usize),
+                                    );
+                                    for f_idx in 0..frames {
+                                        let base = f_idx * (TARGET_CHANNELS as usize);
+                                        let left = slice[base].clamp(-1.0, 1.0);
+                                        let right = slice[base + 1].clamp(-1.0, 1.0);
+                                        let abs_l = left.abs();
+                                        let abs_r = right.abs();
+                                        if abs_l > local_peak {
+                                            local_peak = abs_l;
+                                        }
+                                        if abs_r > local_peak {
+                                            local_peak = abs_r;
+                                        }
+                                        if q.len() + 2 <= max_queue_samples {
+                                            q.push_back(left);
+                                            q.push_back(right);
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = capture_client.ReleaseBuffer(num_frames);
+                        }
+                        Err(e) => {
+                            consecutive_buffer_errors = consecutive_buffer_errors.saturating_add(1);
+                            if consecutive_buffer_errors >= 5 {
+                                set_disconnect_warning(&warning, label, &format!("{}", e));
+                                disconnected = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if disconnected {
+                    break;
+                }
+
+                if had_packets {
+                    let prev = f32::from_bits(peak_bits.load(Ordering::Relaxed));
+                    let merged = local_peak.max(prev * 0.75).clamp(0.0, 1.0);
+                    peak_bits.store(merged.to_bits(), Ordering::Relaxed);
+                } else {
+                    let prev = f32::from_bits(peak_bits.load(Ordering::Relaxed));
+                    peak_bits.store((prev * 0.85).to_bits(), Ordering::Relaxed);
+                }
+            }
+
+            let _ = client.Stop();
+            peak_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+
+            if disconnected && !stop_flag.load(Ordering::Relaxed) {
+                is_reconnecting = true;
+                if sleep_with_stop(&stop_flag, 350) {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+
+        CoUninitialize();
     }
 }
 
