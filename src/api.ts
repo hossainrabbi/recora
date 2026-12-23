@@ -74,6 +74,18 @@ export const api = {
       startSeconds,
       endSeconds,
     }),
+  extractAudio: (id: string, trackIndex: number, format: "mp3" | "wav") =>
+    tauriInvoke<[string, number]>("extract_audio", {
+      id,
+      trackIndex,
+      format,
+    }),
+  exportGif: (id: string, fps: number, width: number) =>
+    tauriInvoke<[string, number]>("export_gif", {
+      id,
+      fps,
+      width,
+    }),
   openRecordingFile: (id: string) => tauriInvoke<void>("open_recording_file", { id }),
   revealRecordingInFolder: (id: string) =>
     tauriInvoke<void>("reveal_recording_in_folder", { id }),

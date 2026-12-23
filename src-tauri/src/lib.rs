@@ -58,6 +58,8 @@ pub fn run() {
             commands::rename_recording,
             commands::delete_recording,
             commands::trim_recording,
+            commands::extract_audio,
+            commands::export_gif,
             commands::open_recording_file,
             commands::reveal_recording_in_folder,
             commands::open_output_folder,

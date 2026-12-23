@@ -1090,3 +1090,106 @@ pub fn trim_recording_lossless(
 
     validate_video_file(output_path)
 }
+
+/// Extracts a specific audio track (`0` = System/Main, `1` = Microphone) as MP3 or WAV.
+pub fn extract_audio_track(
+    source_path: &Path,
+    track_index: usize,
+    format: &str,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for audio extraction.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        source_path.to_string_lossy().to_string(),
+        "-vn".into(),
+        "-map".into(),
+        format!("0:a:{}", track_index),
+    ];
+
+    if format.eq_ignore_ascii_case("wav") {
+        args.extend(["-c:a".into(), "pcm_s16le".into(), "-ar".into(), "48000".into()]);
+    } else {
+        args.extend(["-c:a".into(), "libmp3lame".into(), "-b:a".into(), "192k".into()]);
+    }
+
+    args.push(output_path.to_string_lossy().to_string());
+
+    let out = Command::new(&ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg audio extract: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to extract audio track: {}", stderr.trim()));
+    }
+
+    let meta = fs::metadata(output_path)
+        .map_err(|e| format!("Extracted audio file missing: {}", e))?;
+    if meta.len() < 128 {
+        let _ = fs::remove_file(output_path);
+        return Err("Extracted audio file is empty.".to_string());
+    }
+    Ok(meta.len())
+}
+
+/// Converts a recording into a crisp animated GIF using a two-pass palette filtergraph.
+pub fn export_recording_gif(
+    source_path: &Path,
+    fps: u32,
+    width: u32,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for GIF export.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let safe_fps = fps.clamp(5, 24);
+    let safe_width = width.clamp(320, 1280);
+    let vf = format!(
+        "fps={},scale={}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+        safe_fps, safe_width
+    );
+
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-vf",
+            &vf,
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg GIF export: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to export GIF: {}", stderr.trim()));
+    }
+
+    let meta = fs::metadata(output_path)
+        .map_err(|e| format!("GIF output file missing: {}", e))?;
+    if meta.len() < 128 {
+        let _ = fs::remove_file(output_path);
+        return Err("Exported GIF file is empty.".to_string());
+    }
+    Ok(meta.len())
+}

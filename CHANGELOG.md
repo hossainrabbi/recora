@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.10.0] - 2026-12-23
+
+### Added
+- **Quick Audio Extraction (MP3 / WAV) (`src-tauri/src/encoding/mod.rs`, `src-tauri/src/commands/mod.rs`, `src/components/ExportModal.tsx`)**:
+  - Extract PC/System audio or Microphone audio separately as crisp **192kbps MP3** or **48kHz PCM WAV** directly from the Export panel.
+- **Animated GIF Export (`src-tauri/src/encoding/mod.rs`, `src-tauri/src/commands/mod.rs`, `src/components/ExportModal.tsx`)**:
+  - One-click **Export as Animated GIF (720p • 12 FPS)** using a two-pass FFmpeg `palettegen`/`paletteuse` filtergraph for sharp, compact GIFs.
+
+---
+
 ## [1.9.0] - 2026-12-23
 
 ### Added

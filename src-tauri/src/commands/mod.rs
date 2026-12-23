@@ -4,8 +4,8 @@ use crate::capture::{
     set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
 };
 use crate::encoding::{
-    get_encoder_capabilities, run_export_job, trim_recording_lossless, EncoderCapabilities,
-    ExportProgressEvent, ExportRequest,
+    export_recording_gif, extract_audio_track, get_encoder_capabilities, run_export_job,
+    trim_recording_lossless, EncoderCapabilities, ExportProgressEvent, ExportRequest,
 };
 use crate::recording::{RecordingCoordinator, RecordingStatus, StartRecordingConfig};
 use crate::storage::{
@@ -374,6 +374,62 @@ pub async fn trim_recording(
 
     state.storage.add_recording(new_item.clone())?;
     Ok(new_item)
+}
+
+#[tauri::command]
+pub async fn extract_audio(
+    state: State<'_, AppState>,
+    id: String,
+    track_index: usize,
+    format: String,
+) -> Result<(String, u64), String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    let parent = src_path
+        .parent()
+        .ok_or_else(|| "Invalid source directory.".to_string())?;
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    let ext = if format.eq_ignore_ascii_case("wav") {
+        "wav"
+    } else {
+        "mp3"
+    };
+    let label = if track_index == 1 { "mic" } else { "system" };
+    let out_path = parent.join(format!("{}_{}_{}.{}", stem, label, chrono::Utc::now().format("%H%M%S"), ext));
+    let size = extract_audio_track(&src_path, track_index, ext, &out_path)?;
+    Ok((out_path.to_string_lossy().to_string(), size))
+}
+
+#[tauri::command]
+pub async fn export_gif(
+    state: State<'_, AppState>,
+    id: String,
+    fps: u32,
+    width: u32,
+) -> Result<(String, u64), String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    let parent = src_path
+        .parent()
+        .ok_or_else(|| "Invalid source directory.".to_string())?;
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    let out_path = parent.join(format!("{}_{}.gif", stem, chrono::Utc::now().format("%H%M%S")));
+    let size = export_recording_gif(&src_path, fps, width, &out_path)?;
+    Ok((out_path.to_string_lossy().to_string(), size))
 }
 
 #[tauri::command]

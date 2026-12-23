@@ -726,7 +726,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.9.0
+            v1.10.0
           </div>
         </div>
       </aside>
@@ -1788,7 +1788,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.9.0</span>
+                  <span>Recora v1.10.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available

@@ -69,6 +69,8 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [customOutputDir, setCustomOutputDir] = useState<string>("");
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [quickStatus, setQuickStatus] = useState<string | null>(null);
+  const [isQuickBusy, setIsQuickBusy] = useState<boolean>(false);
 
   const applyCompressedPreset = (preset: "smaller" | "balanced" | "high") => {
     setCompressedPreset(preset);
@@ -343,6 +345,122 @@ export const ExportView: React.FC<ExportViewProps> = ({
           <p className="text-[11px] text-slate-400">
             Actual output size depends on screen motion complexity and keyframe intervals.
           </p>
+        </div>
+
+        {/* Quick Extract Audio & GIF Card */}
+        <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+          <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Quick Convert (Audio & GIF)
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <button
+              disabled={isQuickBusy || (!activeRec.has_system_audio && !activeRec.has_mic_audio)}
+              onClick={async () => {
+                setIsQuickBusy(true);
+                setQuickStatus("Extracting MP3...");
+                setErrorMsg(null);
+                try {
+                  const [p, sz] = await api.extractAudio(activeRec.id, 0, "mp3");
+                  setQuickStatus(`Saved MP3 (${formatBytes(sz)}): ${p.split(/[\\/]/).pop()}`);
+                } catch (e: any) {
+                  setQuickStatus(null);
+                  setErrorMsg(String(e));
+                } finally {
+                  setIsQuickBusy(false);
+                }
+              }}
+              className="btn-ghost px-2.5 py-2 rounded-lg font-medium disabled:opacity-40"
+            >
+              {activeRec.has_separate_audio_tracks ? "PC MP3" : "Audio MP3"}
+            </button>
+            <button
+              disabled={isQuickBusy || (!activeRec.has_system_audio && !activeRec.has_mic_audio)}
+              onClick={async () => {
+                setIsQuickBusy(true);
+                setQuickStatus("Extracting WAV...");
+                setErrorMsg(null);
+                try {
+                  const [p, sz] = await api.extractAudio(activeRec.id, 0, "wav");
+                  setQuickStatus(`Saved WAV (${formatBytes(sz)}): ${p.split(/[\\/]/).pop()}`);
+                } catch (e: any) {
+                  setQuickStatus(null);
+                  setErrorMsg(String(e));
+                } finally {
+                  setIsQuickBusy(false);
+                }
+              }}
+              className="btn-ghost px-2.5 py-2 rounded-lg font-medium disabled:opacity-40"
+            >
+              {activeRec.has_separate_audio_tracks ? "PC WAV" : "Audio WAV"}
+            </button>
+            {activeRec.has_separate_audio_tracks && (
+              <>
+                <button
+                  disabled={isQuickBusy}
+                  onClick={async () => {
+                    setIsQuickBusy(true);
+                    setQuickStatus("Extracting Mic MP3...");
+                    setErrorMsg(null);
+                    try {
+                      const [p, sz] = await api.extractAudio(activeRec.id, 1, "mp3");
+                      setQuickStatus(`Saved Mic MP3 (${formatBytes(sz)}): ${p.split(/[\\/]/).pop()}`);
+                    } catch (e: any) {
+                      setQuickStatus(null);
+                      setErrorMsg(String(e));
+                    } finally {
+                      setIsQuickBusy(false);
+                    }
+                  }}
+                  className="btn-ghost px-2.5 py-2 rounded-lg font-medium disabled:opacity-40"
+                >
+                  Mic MP3
+                </button>
+                <button
+                  disabled={isQuickBusy}
+                  onClick={async () => {
+                    setIsQuickBusy(true);
+                    setQuickStatus("Extracting Mic WAV...");
+                    setErrorMsg(null);
+                    try {
+                      const [p, sz] = await api.extractAudio(activeRec.id, 1, "wav");
+                      setQuickStatus(`Saved Mic WAV (${formatBytes(sz)}): ${p.split(/[\\/]/).pop()}`);
+                    } catch (e: any) {
+                      setQuickStatus(null);
+                      setErrorMsg(String(e));
+                    } finally {
+                      setIsQuickBusy(false);
+                    }
+                  }}
+                  className="btn-ghost px-2.5 py-2 rounded-lg font-medium disabled:opacity-40"
+                >
+                  Mic WAV
+                </button>
+              </>
+            )}
+          </div>
+          <button
+            disabled={isQuickBusy}
+            onClick={async () => {
+              setIsQuickBusy(true);
+              setQuickStatus("Creating animated GIF...");
+              setErrorMsg(null);
+              try {
+                const [p, sz] = await api.exportGif(activeRec.id, 12, 720);
+                setQuickStatus(`Saved GIF (${formatBytes(sz)}): ${p.split(/[\\/]/).pop()}`);
+              } catch (e: any) {
+                setQuickStatus(null);
+                setErrorMsg(String(e));
+              } finally {
+                setIsQuickBusy(false);
+              }
+            }}
+            className="w-full btn-ghost px-3 py-2 rounded-lg text-xs font-medium disabled:opacity-40"
+          >
+            Export as Animated GIF (720p • 12 FPS)
+          </button>
+          {quickStatus && (
+            <p className="text-[11px] text-emerald-400 break-all">{quickStatus}</p>
+          )}
         </div>
       </div>
 
