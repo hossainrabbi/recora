@@ -574,7 +574,7 @@ export const App: React.FC = () => {
           <button
             onClick={() => setActiveTab("videos")}
             className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition ${
-              activeTab === "videos"
+              activeTab === "videos" || activeTab === "export"
                 ? "bg-blue-600 text-white shadow-sm"
                 : "text-slate-400 hover:text-slate-200"
             }`}
@@ -584,7 +584,7 @@ export const App: React.FC = () => {
             {recordings.length > 0 && (
               <span
                 className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                  activeTab === "videos"
+                  activeTab === "videos" || activeTab === "export"
                     ? "bg-white/20 text-white"
                     : "bg-surface-800 text-slate-300"
                 }`}
@@ -592,18 +592,6 @@ export const App: React.FC = () => {
                 {recordings.length}
               </span>
             )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab("export")}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition ${
-              activeTab === "export"
-                ? "bg-blue-600 text-white shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Export / Compress</span>
           </button>
 
           <button
@@ -697,181 +685,121 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* ==================== TAB 1: RECORD (CLEAN & MINIMAL) ==================== */}
+        {/* ==================== TAB 1: RECORD (ULTRA SIMPLE & CLEAN) ==================== */}
         {activeTab === "record" && (
-          <div className="flex-1 flex flex-col gap-4 min-h-0">
-            {/* Step 1: 3 Simple Capture Mode Cards */}
-            <div className="grid grid-cols-3 gap-3 shrink-0">
-              {[
-                {
-                  id: "display" as const,
-                  title: "Full Screen",
-                  desc: "Record your entire screen",
-                  icon: Monitor,
-                },
-                {
-                  id: "window" as const,
-                  title: "App Window",
-                  desc: "Record a specific open app",
-                  icon: AppWindow,
-                },
-                {
-                  id: "region" as const,
-                  title: "Custom Area",
-                  desc: `Selected: ${region.width} × ${region.height} px`,
-                  icon: Crop,
-                },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = mode === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    disabled={isRecActive}
-                    onClick={() => {
-                      setMode(item.id);
-                      api
-                        .getSourcePreview(
-                          item.id,
-                          selectedMonitorHandle,
-                          selectedWindowHwnd,
-                          region
-                        )
-                        .then(setPreviewDataUrl)
-                        .catch(() => {});
-                    }}
-                    className={`flex items-center gap-3.5 p-3.5 rounded-2xl border text-left transition ${
-                      active
-                        ? "bg-blue-600/15 border-blue-500 text-white shadow-sm"
-                        : "bg-surface-900 border-slate-800/90 text-slate-400 hover:bg-surface-850 hover:text-slate-200"
-                    } disabled:opacity-50`}
-                  >
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                        active
-                          ? "bg-blue-600 text-white"
-                          : "bg-surface-800 text-slate-400"
-                      }`}
-                    >
-                      <Icon className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-semibold text-sm text-slate-100">
-                        {item.title}
-                      </div>
-                      <div className="text-xs text-slate-400 truncate">
-                        {item.desc}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Contextual Source Bar (Only shows what is needed for the chosen mode) */}
-            <div className="flex items-center justify-between gap-3 bg-surface-900 border border-slate-800/80 rounded-xl px-4 py-2.5 shrink-0">
-              <div className="flex items-center gap-3 flex-1 min-w-0">
-                {mode === "display" && (
-                  <>
-                    <span className="text-xs font-medium text-slate-400 shrink-0">
-                      Screen:
-                    </span>
-                    <select
+          <div className="flex-1 flex flex-col gap-3.5 min-h-0">
+            {/* Single Compact Source Row: Mode Switch + Source Picker + Refresh */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 bg-surface-900 border border-slate-800/80 rounded-2xl p-2 shrink-0">
+              <div className="flex items-center gap-1 bg-surface-950 p-1 rounded-xl border border-slate-800/80 shrink-0">
+                {[
+                  { id: "display" as const, title: "Screen", icon: Monitor },
+                  { id: "window" as const, title: "Window", icon: AppWindow },
+                  { id: "region" as const, title: "Area", icon: Crop },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const active = mode === item.id;
+                  return (
+                    <button
+                      key={item.id}
                       disabled={isRecActive}
-                      value={selectedMonitorHandle ?? ""}
-                      onChange={(e) => {
-                        const h = Number(e.target.value);
-                        setSelectedMonitorHandle(h);
+                      onClick={() => {
+                        setMode(item.id);
                         api
-                          .getSourcePreview("display", h, null, null)
+                          .getSourcePreview(
+                            item.id,
+                            selectedMonitorHandle,
+                            selectedWindowHwnd,
+                            region
+                          )
                           .then(setPreviewDataUrl)
                           .catch(() => {});
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 max-w-md truncate"
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                        active
+                          ? "bg-blue-600 text-white shadow-sm"
+                          : "text-slate-400 hover:text-slate-200"
+                      } disabled:opacity-50`}
                     >
-                      {monitors.map((m) => (
-                        <option key={m.handle} value={m.handle}>
-                          {m.name} ({m.width}×{m.height})
-                        </option>
-                      ))}
-                    </select>
-                  </>
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{item.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                {mode === "display" && (
+                  <select
+                    disabled={isRecActive}
+                    value={selectedMonitorHandle ?? ""}
+                    onChange={(e) => {
+                      const h = Number(e.target.value);
+                      setSelectedMonitorHandle(h);
+                      api
+                        .getSourcePreview("display", h, null, null)
+                        .then(setPreviewDataUrl)
+                        .catch(() => {});
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 max-w-md truncate"
+                  >
+                    {monitors.map((m) => (
+                      <option key={m.handle} value={m.handle}>
+                        {m.name} ({m.width}×{m.height})
+                      </option>
+                    ))}
+                  </select>
                 )}
 
                 {mode === "window" && (
-                  <>
-                    <span className="text-xs font-medium text-slate-400 shrink-0">
-                      Window:
-                    </span>
-                    <select
-                      disabled={isRecActive}
-                      value={selectedWindowHwnd ?? ""}
-                      onChange={(e) => {
-                        const h = Number(e.target.value);
-                        setSelectedWindowHwnd(h);
-                        api
-                          .getSourcePreview("window", null, h, null)
-                          .then(setPreviewDataUrl)
-                          .catch((err) =>
-                            setBanner({ type: "error", text: String(err) })
-                          );
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 truncate"
-                    >
-                      {windows.map((w) => (
-                        <option key={w.hwnd} value={w.hwnd} disabled={w.is_protected}>
-                          {w.title} — {w.process_name} ({w.width}×{w.height})
-                          {w.is_minimized ? " [Minimized]" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </>
+                  <select
+                    disabled={isRecActive}
+                    value={selectedWindowHwnd ?? ""}
+                    onChange={(e) => {
+                      const h = Number(e.target.value);
+                      setSelectedWindowHwnd(h);
+                      api
+                        .getSourcePreview("window", null, h, null)
+                        .then(setPreviewDataUrl)
+                        .catch((err) =>
+                          setBanner({ type: "error", text: String(err) })
+                        );
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 truncate"
+                  >
+                    {windows.map((w) => (
+                      <option key={w.hwnd} value={w.hwnd} disabled={w.is_protected}>
+                        {w.title} — {w.process_name}
+                        {w.is_minimized ? " [Minimized]" : ""}
+                      </option>
+                    ))}
+                  </select>
                 )}
 
                 {mode === "region" && (
-                  <div className="flex items-center gap-3 flex-wrap">
+                  <div className="flex items-center gap-2">
                     <button
                       disabled={isRecActive}
                       onClick={() =>
                         api.openRegionSelectorOverlay(selectedMonitorHandle)
                       }
-                      className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition disabled:opacity-50"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition disabled:opacity-50"
                     >
                       <Crosshair className="w-3.5 h-3.5" />
-                      Select Area on Screen
+                      Select Area
                     </button>
-                    <span className="text-xs font-mono text-slate-300 bg-surface-800 px-2.5 py-1 rounded-lg border border-slate-700">
-                      {region.width} × {region.height} px
+                    <span className="text-xs font-mono text-slate-300 bg-surface-800 px-2.5 py-1.5 rounded-xl border border-slate-700">
+                      {region.width}×{region.height}
                     </span>
-                    <div className="hidden sm:flex items-center gap-1">
-                      {[
-                        { label: "1080p", w: 1920, h: 1080 },
-                        { label: "720p", w: 1280, h: 720 },
-                        { label: "Square", w: 1080, h: 1080 },
-                      ].map((p) => (
-                        <button
-                          key={p.label}
-                          disabled={isRecActive}
-                          onClick={() =>
-                            setRegion({ ...region, width: p.w, height: p.h })
-                          }
-                          className="px-2 py-1 rounded bg-surface-800 hover:bg-surface-700 text-[11px] text-slate-300 border border-slate-700/70"
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 )}
               </div>
 
               <button
                 onClick={handleRefreshSources}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs text-slate-300 shrink-0"
+                className="p-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-slate-700 text-slate-300 shrink-0"
                 title="Refresh preview"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Refresh Preview</span>
               </button>
             </div>
 
@@ -891,12 +819,11 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            {/* Bottom Control Dock: Audio + Video Quality + Record Button */}
-            <div className="bg-surface-900 border border-slate-800/90 rounded-2xl p-4 space-y-3 shrink-0">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                {/* Left: Simple Audio Toggles & Quality Selectors */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {/* System Audio Toggle */}
+            {/* Bottom Essential Control Dock */}
+            <div className="bg-surface-900 border border-slate-800/90 rounded-2xl px-4 py-3 space-y-3 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {/* Left: Only essential Audio Toggles + More */}
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     disabled={isRecActive}
                     onClick={toggleSystemAudio}
@@ -905,36 +832,16 @@ export const App: React.FC = () => {
                         ? "bg-blue-600/15 border-blue-500/60 text-white"
                         : "bg-surface-800 border-slate-700 text-slate-400"
                     } disabled:opacity-50`}
-                    title={`System Sound: ${activeSysName}`}
+                    title={`PC Sound: ${activeSysName}`}
                   >
                     {isSystemAudioEnabled ? (
                       <Volume2 className="w-4 h-4 text-blue-400 shrink-0" />
                     ) : (
                       <VolumeX className="w-4 h-4 text-slate-500 shrink-0" />
                     )}
-                    <div className="text-left">
-                      <div className="leading-tight">
-                        System Sound: {isSystemAudioEnabled ? "On" : "Off"}
-                      </div>
-                      {isSystemAudioEnabled && (
-                        <div className="text-[10px] text-blue-300/90 max-w-[145px] truncate leading-tight">
-                          {activeSysName}
-                        </div>
-                      )}
-                    </div>
-                    {isSystemAudioEnabled && (isRecActive || showAdvancedOptions) && (
-                      <div className="w-8 h-1.5 bg-surface-700 rounded-full overflow-hidden ml-1">
-                        <div
-                          className="h-full bg-blue-400 transition-all duration-150"
-                          style={{
-                            width: `${Math.min(100, Math.round(activeSysLevel * 100))}%`,
-                          }}
-                        />
-                      </div>
-                    )}
+                    <span>PC Sound {isSystemAudioEnabled ? "On" : "Off"}</span>
                   </button>
 
-                  {/* Microphone Toggle */}
                   <button
                     disabled={isRecActive}
                     onClick={toggleMicAudio}
@@ -950,66 +857,23 @@ export const App: React.FC = () => {
                     ) : (
                       <MicOff className="w-4 h-4 text-slate-500 shrink-0" />
                     )}
-                    <div className="text-left">
-                      <div className="leading-tight">
-                        Microphone: {isMicEnabled ? "On" : "Off"}
-                      </div>
-                      {isMicEnabled && (
-                        <div className="text-[10px] text-emerald-300/90 max-w-[145px] truncate leading-tight">
-                          {activeMicName}
-                        </div>
-                      )}
-                    </div>
-                    {isMicEnabled && (isRecActive || showAdvancedOptions) && (
-                      <div className="w-8 h-1.5 bg-surface-700 rounded-full overflow-hidden ml-1">
-                        <div
-                          className="h-full bg-emerald-400 transition-all duration-150"
-                          style={{
-                            width: `${Math.min(100, Math.round(activeMicLevel * 100))}%`,
-                          }}
-                        />
-                      </div>
-                    )}
+                    <span>Mic {isMicEnabled ? "On" : "Off"}</span>
                   </button>
 
-                  {/* Quick Resolution & FPS Selectors */}
-                  <select
-                    disabled={isRecActive}
-                    value={resolution}
-                    onChange={(e) => setResolution(e.target.value)}
-                    className="px-3 py-2.5 rounded-xl bg-surface-800 border border-slate-700 text-xs font-medium text-slate-200"
-                    title="Video Resolution"
-                  >
-                    <option value="source">Original Quality</option>
-                    <option value="1080p">1080p Full HD</option>
-                    <option value="720p">720p HD</option>
-                    <option value="1440p">1440p 2K</option>
-                    <option value="2160p">2160p 4K</option>
-                  </select>
-
-                  <select
-                    disabled={isRecActive}
-                    value={fps}
-                    onChange={(e) => setFps(Number(e.target.value))}
-                    className="px-3 py-2.5 rounded-xl bg-surface-800 border border-slate-700 text-xs font-medium text-slate-200"
-                    title="Video Frame Rate"
-                  >
-                    <option value={60}>60 FPS (Smooth)</option>
-                    <option value={30}>30 FPS (Standard)</option>
-                    <option value={24}>24 FPS</option>
-                    <option value={15}>15 FPS</option>
-                  </select>
-
-                  {/* More Options Toggle */}
                   <button
                     onClick={() => {
                       refreshAudioDeviceList();
                       setShowAdvancedOptions(!showAdvancedOptions);
                     }}
-                    className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs text-slate-300 transition"
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs transition ${
+                      showAdvancedOptions
+                        ? "bg-surface-700 border-slate-600 text-white"
+                        : "bg-surface-800 hover:bg-surface-700 border-slate-700 text-slate-300"
+                    }`}
+                    title="More recording options"
                   >
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Options</span>
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>More</span>
                     {showAdvancedOptions ? (
                       <ChevronUp className="w-3.5 h-3.5" />
                     ) : (
@@ -1171,18 +1035,45 @@ export const App: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Quality & Mouse Cursor */}
+                  {/* Video Quality, Resolution, FPS & Toggles */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-slate-400">
-                      <span>Video Quality & Cursor</span>
+                      <span>Video & Options</span>
                       <button
                         type="button"
                         onClick={refreshAudioDeviceList}
                         className="text-[11px] text-blue-400 hover:text-blue-300 flex items-center gap-1"
                         title="Refresh connected headphones and microphones"
                       >
-                        <RefreshCw className="w-3 h-3" /> Refresh Audio
+                        <RefreshCw className="w-3 h-3" /> Refresh
                       </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        disabled={isRecActive}
+                        value={resolution}
+                        onChange={(e) => setResolution(e.target.value)}
+                        className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
+                        title="Video Resolution"
+                      >
+                        <option value="source">Original</option>
+                        <option value="1080p">1080p</option>
+                        <option value="720p">720p</option>
+                        <option value="1440p">1440p</option>
+                        <option value="2160p">4K</option>
+                      </select>
+                      <select
+                        disabled={isRecActive}
+                        value={fps}
+                        onChange={(e) => setFps(Number(e.target.value))}
+                        className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
+                        title="Frame Rate"
+                      >
+                        <option value={60}>60 FPS</option>
+                        <option value={30}>30 FPS</option>
+                        <option value={24}>24 FPS</option>
+                        <option value={15}>15 FPS</option>
+                      </select>
                     </div>
                     <select
                       disabled={isRecActive}
@@ -1192,10 +1083,10 @@ export const App: React.FC = () => {
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
                     >
-                      <option value="high">High Quality (Recommended)</option>
+                      <option value="high">High Quality</option>
                       <option value="balanced">Balanced Size</option>
-                      <option value="compact">Smaller File Size</option>
-                      <option value="lossless">Lossless (Maximum Size)</option>
+                      <option value="compact">Smaller Size</option>
+                      <option value="lossless">Lossless</option>
                     </select>
                     <label className="flex items-center gap-2 text-slate-300 cursor-pointer pt-0.5">
                       <input
@@ -1205,7 +1096,7 @@ export const App: React.FC = () => {
                         onChange={(e) => setCaptureCursor(e.target.checked)}
                         className="rounded accent-blue-500"
                       />
-                      <span>Show mouse cursor in video</span>
+                      <span>Show mouse cursor</span>
                     </label>
                     <label
                       className="flex items-center gap-2 text-slate-300 cursor-pointer"
@@ -1223,7 +1114,7 @@ export const App: React.FC = () => {
                           !(isSystemAudioEnabled && isMicEnabled) ? "opacity-50" : ""
                         }
                       >
-                        Separate PC & Mic tracks (editors)
+                        Separate PC & Mic tracks
                       </span>
                     </label>
                   </div>
@@ -1433,14 +1324,26 @@ export const App: React.FC = () => {
 
         {/* ==================== TAB 3: EXPORT & COMPRESSION ==================== */}
         {activeTab === "export" && (
-          <ExportView
-            recordings={recordings}
-            selectedRecording={selectedForExport}
-            onSelectRecording={setSelectedForExport}
-            capabilities={capabilities}
-            exportProgress={exportProgress}
-            onClearProgress={() => setExportProgress(null)}
-          />
+          <div className="flex-1 flex flex-col min-h-0 gap-3">
+            <div className="flex items-center justify-between shrink-0">
+              <button
+                onClick={() => setActiveTab("videos")}
+                className="px-3 py-1.5 rounded-xl bg-surface-900 hover:bg-surface-800 border border-slate-800 text-xs text-slate-300 font-medium transition"
+              >
+                ← Back to Videos
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <ExportView
+                recordings={recordings}
+                selectedRecording={selectedForExport}
+                onSelectRecording={setSelectedForExport}
+                capabilities={capabilities}
+                exportProgress={exportProgress}
+                onClearProgress={() => setExportProgress(null)}
+              />
+            </div>
+          </div>
         )}
 
         {/* ==================== TAB 4: CLEAN SETTINGS ==================== */}

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.3.0] - 2026-12-23
+
+### Changed
+- **Simplified, Minimal UI (`src/App.tsx`)**:
+  - Streamlined top navigation to just **3 essential tabs**: `Record`, `Videos`, and `Settings` (Export/Compress opens directly from any video card with a `← Back to Videos` button).
+  - Replaced the 3 large capture mode cards and separate source bar with a **single compact row** (`Screen | Window | Area` + source picker + refresh icon), giving much more space to the live preview.
+  - Simplified the bottom control dock to only the essentials: **PC Sound**, **Mic**, **More**, and the **Record / Stop** button — moving Resolution, FPS, Quality, audio devices, volumes, cursor, and separate tracks toggles neatly into the collapsible **More** drawer.
+
+---
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
