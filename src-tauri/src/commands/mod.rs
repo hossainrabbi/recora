@@ -13,6 +13,7 @@ use crate::storage::{
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,6 +23,7 @@ use std::sync::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub struct AppState {
@@ -164,7 +166,8 @@ pub async fn get_source_preview(
 ) -> Result<String, String> {
     // Temporarily exclude our own main window from capture during display/region preview
     // so the user sees their actual desktop behind Recora instead of a hall-of-mirrors!
-    let mut main_hwnd_val = None;
+    let mut main_hwnd_val: Option<isize> = None;
+    #[cfg(windows)]
     if mode != "window" {
         if let Some(main_win) = app.get_webview_window("main") {
             if let Ok(hwnd) = main_win.hwnd() {
@@ -174,6 +177,8 @@ pub async fn get_source_preview(
             }
         }
     }
+    #[cfg(not(windows))]
+    let _ = &app;
 
     let res = capture_source_preview(&mode, monitor_handle, window_hwnd, region);
 
@@ -248,6 +253,7 @@ pub async fn stop_recording(
 ) -> Result<RecordingItem, String> {
     close_indicator_window(&app);
     if let Some(main_win) = app.get_webview_window("main") {
+        #[cfg(windows)]
         if let Ok(hwnd) = main_win.hwnd() {
             let _ = set_window_excluded_from_capture(hwnd.0 as isize, false);
         }
@@ -327,11 +333,28 @@ pub async fn open_recording_file(state: State<'_, AppState>, id: String) -> Resu
         return Err("Recording file no longer exists on disk.".to_string());
     }
 
-    Command::new("explorer.exe")
-        .arg(path.to_string_lossy().to_string())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to open media player: {}", e))?;
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(path.to_string_lossy().to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open media player: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to open media player: {}", e))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to open media player: {}", e))?;
+    }
     Ok(())
 }
 
@@ -350,11 +373,30 @@ pub async fn reveal_recording_in_folder(
         return Err("Recording file does not exist on disk.".to_string());
     }
 
-    Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.to_string_lossy()))
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to open file location in Explorer: {}", e))?;
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.to_string_lossy()))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open file location in Explorer: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to reveal file in Finder: {}", e))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let dir = path.parent().unwrap_or(&path);
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {}", e))?;
+    }
     Ok(())
 }
 
@@ -365,38 +407,93 @@ pub async fn open_output_folder(path: String) -> Result<(), String> {
         std::fs::create_dir_all(&p)
             .map_err(|e| format!("Directory '{}' does not exist: {}", path, e))?;
     }
-    Command::new("explorer.exe")
-        .arg(p.to_string_lossy().to_string())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to open folder in Explorer: {}", e))?;
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(p.to_string_lossy().to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder in Explorer: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder in Finder: {}", e))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {}", e))?;
+    }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn pick_output_folder(current_dir: Option<String>) -> Result<Option<String>, String> {
-    let initial = current_dir.unwrap_or_default().replace('\'', "''");
-    let ps_script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; \
-         $dlg.Description = 'Select Recora Output Folder'; \
-         $dlg.ShowNewFolderButton = $true; \
-         if ('{}' -ne '' -and (Test-Path '{}')) {{ $dlg.SelectedPath = '{}' }}; \
-         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.SelectedPath }}",
-        initial, initial, initial
-    );
+    #[cfg(windows)]
+    {
+        let initial = current_dir.unwrap_or_default().replace('\'', "''");
+        let ps_script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $dlg.Description = 'Select Recora Output Folder'; \
+             $dlg.ShowNewFolderButton = $true; \
+             if ('{}' -ne '' -and (Test-Path '{}')) {{ $dlg.SelectedPath = '{}' }}; \
+             if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.SelectedPath }}",
+            initial, initial, initial
+        );
 
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-Command", &ps_script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", &ps_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
 
-    let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if selected.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(selected))
+        let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if selected.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(selected))
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = current_dir;
+        let out = Command::new("osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose folder with prompt \"Select Recora Output Folder\")",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to open macOS folder dialog: {}", e))?;
+        let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if selected.is_empty() || !out.status.success() {
+            Ok(None)
+        } else {
+            Ok(Some(selected))
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = current_dir;
+        let out = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--directory",
+                "--title=Select Recora Output Folder",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
+        let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if selected.is_empty() || !out.status.success() {
+            Ok(None)
+        } else {
+            Ok(Some(selected))
+        }
     }
 }
 

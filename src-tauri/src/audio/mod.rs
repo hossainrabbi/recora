@@ -10,6 +10,7 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -32,6 +33,7 @@ use windows::{
 
 const TARGET_SAMPLE_RATE: u32 = 48_000;
 const TARGET_CHANNELS: u16 = 2;
+#[cfg(windows)]
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const WAVE_FORMAT_PCM_TAG: u16 = 0x0001;
 
@@ -66,6 +68,7 @@ fn is_headset_or_external_name(name: &str) -> bool {
         || lower.contains("wireless")
 }
 
+#[cfg(windows)]
 pub fn enumerate_audio_devices() -> Vec<AudioDeviceInfo> {
     let mut devices = Vec::new();
     unsafe {
@@ -154,6 +157,7 @@ pub fn enumerate_audio_devices() -> Vec<AudioDeviceInfo> {
     devices
 }
 
+#[cfg(windows)]
 unsafe fn collect_endpoints(
     collection: &IMMDeviceCollection,
     kind: &str,
@@ -184,6 +188,7 @@ unsafe fn collect_endpoints(
     }
 }
 
+#[cfg(windows)]
 unsafe fn get_device_id(device: &IMMDevice) -> Option<String> {
     let raw = device.GetId().ok()?;
     let s = raw.to_string().ok();
@@ -191,6 +196,7 @@ unsafe fn get_device_id(device: &IMMDevice) -> Option<String> {
     s
 }
 
+#[cfg(windows)]
 unsafe fn get_device_friendly_name(device: &IMMDevice) -> Option<String> {
     let store: IPropertyStore = device.OpenPropertyStore(STGM_READ).ok()?;
     let prop = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
@@ -201,6 +207,7 @@ unsafe fn get_device_friendly_name(device: &IMMDevice) -> Option<String> {
 }
 
 /// Resolves the best single endpoint (used when a specific device ID is requested, or as primary fallback).
+#[cfg(windows)]
 unsafe fn resolve_primary_device(
     enumerator: &IMMDeviceEnumerator,
     is_loopback: bool,
@@ -267,6 +274,7 @@ unsafe fn resolve_primary_device(
 /// - If `preferred_id` is `None` / `"default"` / `""`, returns ALL active endpoints for that flow
 ///   (e.g. both Bluetooth Headphones AND Speakers for loopback, or both Bluetooth Headset Mic AND
 ///   Laptop Mic Array for microphone) so audio is captured regardless of which endpoint is active!
+#[cfg(windows)]
 unsafe fn resolve_target_device_ids(
     enumerator: &IMMDeviceEnumerator,
     is_loopback: bool,
@@ -318,6 +326,7 @@ unsafe fn resolve_target_device_ids(
 /// Initializes an `IAudioClient` in shared mode at 48,000 Hz 32-bit IEEE Float,
 /// preserving the endpoint's native channel count (1 for mono Bluetooth/USB mics, 2+ for stereo)
 /// so `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` succeeds on all devices.
+#[cfg(windows)]
 unsafe fn initialize_audio_client_float48k(
     client: &IAudioClient,
     is_loopback: bool,
@@ -365,6 +374,7 @@ unsafe fn initialize_audio_client_float48k(
     Err("WASAPI endpoint rejected 48kHz float stream initialization.".to_string())
 }
 
+#[cfg(windows)]
 pub fn probe_audio_levels(
     mic_device_id: Option<&str>,
     sys_device_id: Option<&str>,
@@ -431,6 +441,7 @@ pub fn probe_audio_levels(
     }
 }
 
+#[cfg(windows)]
 unsafe fn sample_endpoint_peak(device: &IMMDevice, is_loopback: bool) -> Result<f32, String> {
     let client: IAudioClient = device
         .Activate(CLSCTX_ALL, None)
@@ -536,6 +547,12 @@ impl PauseAwareClock {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct AudioTrackOutput {
+    pub path: PathBuf,
+    pub title: String,
+}
+
 pub struct AudioSessionHandle {
     stop_flag: Arc<AtomicBool>,
     mic_vol_bits: Arc<AtomicU32>,
@@ -544,14 +561,19 @@ pub struct AudioSessionHandle {
     sys_peak_bits: Arc<AtomicU32>,
     pub has_system_audio: bool,
     pub has_mic_audio: bool,
+    pub separate_tracks: bool,
     pub warning: Arc<Mutex<Option<String>>>,
-    mixer_join: Option<JoinHandle<Result<PathBuf, String>>>,
+    mixer_join: Option<JoinHandle<Result<Vec<AudioTrackOutput>, String>>>,
     capture_threads: Vec<JoinHandle<()>>,
 }
 
 impl AudioSessionHandle {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         wav_path: PathBuf,
+        sys_wav_path: Option<PathBuf>,
+        mic_wav_path: Option<PathBuf>,
+        separate_tracks: bool,
         clock: Arc<PauseAwareClock>,
         capture_system: bool,
         capture_mic: bool,
@@ -680,6 +702,12 @@ impl AudioSessionHandle {
             return Err(err_msg);
         }
 
+        let use_separate_tracks = separate_tracks
+            && confirmed_system
+            && confirmed_mic
+            && sys_wav_path.is_some()
+            && mic_wav_path.is_some();
+
         let stop_mix = stop_flag.clone();
         let sys_vol_mix = sys_vol_bits.clone();
         let mic_vol_mix = mic_vol_bits.clone();
@@ -687,17 +715,30 @@ impl AudioSessionHandle {
         let out_wav = wav_path.clone();
 
         let mixer_handle = thread::spawn(move || {
-            run_synchronized_wav_mixer(
-                out_wav,
-                stop_mix,
-                clock_mix,
-                sys_queues,
-                mic_queues,
-                sys_vol_mix,
-                mic_vol_mix,
-                confirmed_system,
-                confirmed_mic,
-            )
+            if use_separate_tracks {
+                run_synchronized_dual_wav_writer(
+                    sys_wav_path.unwrap(),
+                    mic_wav_path.unwrap(),
+                    stop_mix,
+                    clock_mix,
+                    sys_queues,
+                    mic_queues,
+                    sys_vol_mix,
+                    mic_vol_mix,
+                )
+            } else {
+                run_synchronized_wav_mixer(
+                    out_wav,
+                    stop_mix,
+                    clock_mix,
+                    sys_queues,
+                    mic_queues,
+                    sys_vol_mix,
+                    mic_vol_mix,
+                    confirmed_system,
+                    confirmed_mic,
+                )
+            }
         });
 
         Ok(Self {
@@ -708,6 +749,7 @@ impl AudioSessionHandle {
             sys_peak_bits,
             has_system_audio: confirmed_system,
             has_mic_audio: confirmed_mic,
+            separate_tracks: use_separate_tracks,
             warning,
             mixer_join: Some(mixer_handle),
             capture_threads,
@@ -732,7 +774,7 @@ impl AudioSessionHandle {
         )
     }
 
-    pub fn stop_and_finalize(&mut self) -> Result<PathBuf, String> {
+    pub fn stop_and_finalize(&mut self) -> Result<Vec<AudioTrackOutput>, String> {
         self.stop_flag.store(true, Ordering::SeqCst);
         for t in self.capture_threads.drain(..) {
             let _ = t.join();
@@ -965,6 +1007,132 @@ fn run_wasapi_capture_worker(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_synchronized_dual_wav_writer(
+    sys_wav_path: PathBuf,
+    mic_wav_path: PathBuf,
+    stop_flag: Arc<AtomicBool>,
+    clock: Arc<PauseAwareClock>,
+    sys_queues: Vec<Arc<Mutex<VecDeque<f32>>>>,
+    mic_queues: Vec<Arc<Mutex<VecDeque<f32>>>>,
+    sys_vol_bits: Arc<AtomicU32>,
+    mic_vol_bits: Arc<AtomicU32>,
+) -> Result<Vec<AudioTrackOutput>, String> {
+    let sys_file = File::create(&sys_wav_path).map_err(|e| {
+        format!(
+            "Failed to create temporary system audio track '{}': {}",
+            sys_wav_path.display(),
+            e
+        )
+    })?;
+    let mic_file = File::create(&mic_wav_path).map_err(|e| {
+        format!(
+            "Failed to create temporary microphone audio track '{}': {}",
+            mic_wav_path.display(),
+            e
+        )
+    })?;
+
+    let mut sys_writer = BufWriter::with_capacity(65536, sys_file);
+    let mut mic_writer = BufWriter::with_capacity(65536, mic_file);
+
+    write_wav_header(&mut sys_writer, 0)
+        .map_err(|e| format!("Failed to write system WAV header: {}", e))?;
+    write_wav_header(&mut mic_writer, 0)
+        .map_err(|e| format!("Failed to write microphone WAV header: {}", e))?;
+
+    let mut written_frames: u64 = 0;
+    let mut sys_pcm_bytes_written: u32 = 0;
+    let mut mic_pcm_bytes_written: u32 = 0;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(10));
+        if clock.is_paused() {
+            continue;
+        }
+
+        let elapsed_secs = clock.elapsed_active().as_secs_f64();
+        let target_frames = (elapsed_secs * (TARGET_SAMPLE_RATE as f64)) as u64;
+
+        if target_frames > written_frames {
+            let frames_to_write = (target_frames - written_frames).min(4800) as usize;
+            let samples_needed = frames_to_write * (TARGET_CHANNELS as usize);
+
+            let sys_gain = f32::from_bits(sys_vol_bits.load(Ordering::Relaxed));
+            let mic_gain = f32::from_bits(mic_vol_bits.load(Ordering::Relaxed));
+
+            let mut sys_out_bytes = Vec::with_capacity(samples_needed * 2);
+            let mut mic_out_bytes = Vec::with_capacity(samples_needed * 2);
+
+            let mut sys_guards: Vec<_> = sys_queues.iter().map(|q| q.lock()).collect();
+            let mut mic_guards: Vec<_> = mic_queues.iter().map(|q| q.lock()).collect();
+
+            for _ in 0..samples_needed {
+                let mut s_sum = 0.0f32;
+                for sq in sys_guards.iter_mut() {
+                    s_sum += sq.pop_front().unwrap_or(0.0);
+                }
+                let mut m_sum = 0.0f32;
+                for mq in mic_guards.iter_mut() {
+                    m_sum += mq.pop_front().unwrap_or(0.0);
+                }
+
+                let sys_pcm16 = ((s_sum * sys_gain).clamp(-1.0, 1.0) * 32767.0) as i16;
+                let mic_pcm16 = ((m_sum * mic_gain).clamp(-1.0, 1.0) * 32767.0) as i16;
+                sys_out_bytes.extend_from_slice(&sys_pcm16.to_le_bytes());
+                mic_out_bytes.extend_from_slice(&mic_pcm16.to_le_bytes());
+            }
+
+            drop(sys_guards);
+            drop(mic_guards);
+
+            sys_writer
+                .write_all(&sys_out_bytes)
+                .map_err(|e| format!("Failed writing system audio PCM data: {}", e))?;
+            mic_writer
+                .write_all(&mic_out_bytes)
+                .map_err(|e| format!("Failed writing microphone audio PCM data: {}", e))?;
+
+            written_frames += frames_to_write as u64;
+            sys_pcm_bytes_written = sys_pcm_bytes_written.saturating_add(sys_out_bytes.len() as u32);
+            mic_pcm_bytes_written = mic_pcm_bytes_written.saturating_add(mic_out_bytes.len() as u32);
+        }
+    }
+
+    for (writer, pcm_bytes, label) in [
+        (sys_writer, sys_pcm_bytes_written, "system"),
+        (mic_writer, mic_pcm_bytes_written, "microphone"),
+    ] {
+        let mut writer = writer;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed flushing {} audio file: {}", label, e))?;
+        let mut inner_file = writer
+            .into_inner()
+            .map_err(|e| format!("Failed unwrapping {} audio writer: {}", label, e))?;
+        inner_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| format!("Failed seeking {} WAV header: {}", label, e))?;
+        write_wav_header(&mut inner_file, pcm_bytes)
+            .map_err(|e| format!("Failed finalizing {} WAV header: {}", label, e))?;
+        inner_file
+            .sync_all()
+            .map_err(|e| format!("Failed syncing {} WAV file to disk: {}", label, e))?;
+    }
+
+    Ok(vec![
+        AudioTrackOutput {
+            path: sys_wav_path,
+            title: "System Audio".to_string(),
+        },
+        AudioTrackOutput {
+            path: mic_wav_path,
+            title: "Microphone".to_string(),
+        },
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_synchronized_wav_mixer(
     wav_path: PathBuf,
     stop_flag: Arc<AtomicBool>,
@@ -975,7 +1143,7 @@ fn run_synchronized_wav_mixer(
     mic_vol_bits: Arc<AtomicU32>,
     has_sys: bool,
     has_mic: bool,
-) -> Result<PathBuf, String> {
+) -> Result<Vec<AudioTrackOutput>, String> {
     let file = File::create(&wav_path).map_err(|e| {
         format!(
             "Failed to create temporary audio track '{}': {}",
@@ -1057,7 +1225,18 @@ fn run_synchronized_wav_mixer(
         .sync_all()
         .map_err(|e| format!("Failed syncing WAV file to disk: {}", e))?;
 
-    Ok(wav_path)
+    let title = if has_sys && has_mic {
+        "System + Mic"
+    } else if has_sys {
+        "System Audio"
+    } else {
+        "Microphone"
+    };
+
+    Ok(vec![AudioTrackOutput {
+        path: wav_path,
+        title: title.to_string(),
+    }])
 }
 
 fn write_wav_header<W: Write>(w: &mut W, data_bytes: u32) -> std::io::Result<()> {

@@ -1,9 +1,9 @@
 use crate::audio::{AudioSessionHandle, PauseAwareClock};
 use crate::capture::{
-    capture_screen_rect_gdi, capture_window_frame_gdi, enumerate_monitors,
-    encode_bgra_preview_jpeg, CaptureError, RegionRect, WgcD3D11Capturer,
+    capture_screen_rect_gdi, capture_window_frame_by_handle, encode_bgra_preview_jpeg,
+    enumerate_monitors, is_window_alive, CaptureError, RegionRect, WgcD3D11Capturer,
 };
-use crate::encoding::{finalize_recording_mux, RealtimeVideoEncoder};
+use crate::encoding::{finalize_recording_mux_tracks, RealtimeVideoEncoder};
 use crate::storage::{
     get_available_disk_space, temp_work_dir, AudioMode, QualityPreset, RecordingItem,
     RecordingMode, StorageManager, VideoCodec,
@@ -20,6 +20,10 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartRecordingConfig {
     pub mode: RecordingMode,
@@ -33,6 +37,8 @@ pub struct StartRecordingConfig {
     pub quality_preset: QualityPreset,
     pub prefer_hardware: bool,
     pub audio_mode: AudioMode,
+    #[serde(default = "default_true")]
+    pub separate_audio_tracks: bool,
     pub mic_device_id: Option<String>,
     pub system_device_id: Option<String>,
     pub mic_volume: f32,
@@ -96,7 +102,7 @@ struct ActiveSession {
     output_height: u32,
     source_name: String,
     temp_video_path: PathBuf,
-    temp_audio_path: Option<PathBuf>,
+    temp_audio_paths: Vec<PathBuf>,
     final_output_path: PathBuf,
     thumbnail_data: Arc<Mutex<Option<String>>>,
     session_warning: Arc<Mutex<Option<String>>>,
@@ -245,6 +251,8 @@ impl RecordingCoordinator {
         let work_dir = temp_work_dir();
         let temp_video_path = work_dir.join(format!("rec_{}_video.mp4", session_id));
         let temp_audio_path = work_dir.join(format!("rec_{}_audio.wav", session_id));
+        let temp_sys_audio_path = work_dir.join(format!("rec_{}_sys.wav", session_id));
+        let temp_mic_audio_path = work_dir.join(format!("rec_{}_mic.wav", session_id));
 
         let codec_str = match config.codec {
             VideoCodec::H264 => "h264",
@@ -277,8 +285,20 @@ impl RecordingCoordinator {
 
         let mut audio_handle = None;
         if want_sys || want_mic {
+            let separate_requested = config.separate_audio_tracks && want_sys && want_mic;
             match AudioSessionHandle::start(
                 temp_audio_path.clone(),
+                if separate_requested {
+                    Some(temp_sys_audio_path.clone())
+                } else {
+                    None
+                },
+                if separate_requested {
+                    Some(temp_mic_audio_path.clone())
+                } else {
+                    None
+                },
+                separate_requested,
                 clock.clone(),
                 want_sys,
                 want_mic,
@@ -353,6 +373,8 @@ impl RecordingCoordinator {
                 let _ = video_thread.join();
                 let _ = fs::remove_file(&temp_video_path);
                 let _ = fs::remove_file(&temp_audio_path);
+                let _ = fs::remove_file(&temp_sys_audio_path);
+                let _ = fs::remove_file(&temp_mic_audio_path);
                 return Err(e);
             }
             Err(_) => {
@@ -364,7 +386,15 @@ impl RecordingCoordinator {
             }
         };
 
-        let has_audio = audio_handle.is_some();
+        let temp_audio_paths = if let Some(ref ah) = audio_handle {
+            if ah.separate_tracks {
+                vec![temp_sys_audio_path, temp_mic_audio_path]
+            } else {
+                vec![temp_audio_path]
+            }
+        } else {
+            Vec::new()
+        };
 
         let session = ActiveSession {
             session_id,
@@ -379,11 +409,7 @@ impl RecordingCoordinator {
             output_height,
             source_name,
             temp_video_path,
-            temp_audio_path: if has_audio {
-                Some(temp_audio_path)
-            } else {
-                None
-            },
+            temp_audio_paths,
             final_output_path,
             thumbnail_data,
             session_warning,
@@ -455,7 +481,7 @@ impl RecordingCoordinator {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     let _ = fs::remove_file(&sess.temp_video_path);
-                    if let Some(ref ap) = sess.temp_audio_path {
+                    for ap in &sess.temp_audio_paths {
                         let _ = fs::remove_file(ap);
                     }
                     return Err(format!("Video encoding failed: {}", e));
@@ -469,26 +495,31 @@ impl RecordingCoordinator {
         // Wait for audio capture & mixer thread
         let mut confirmed_sys = false;
         let mut confirmed_mic = false;
-        let mut finalized_audio_path = None;
+        let mut has_separate_tracks = false;
+        let mut finalized_audio_tracks: Vec<(PathBuf, String)> = Vec::new();
         if let Some(mut ah) = sess.audio_handle.take() {
             confirmed_sys = ah.has_system_audio;
             confirmed_mic = ah.has_mic_audio;
-            if let Ok(wav_p) = ah.stop_and_finalize() {
-                finalized_audio_path = Some(wav_p);
+            has_separate_tracks = ah.separate_tracks;
+            if let Ok(tracks) = ah.stop_and_finalize() {
+                finalized_audio_tracks = tracks
+                    .into_iter()
+                    .map(|t| (t.path, t.title))
+                    .collect();
             }
         }
 
-        // Mux video and audio into final MP4 container and verify
-        let final_size = finalize_recording_mux(
+        // Mux video and audio track(s) into final MP4 container and verify
+        let final_size = finalize_recording_mux_tracks(
             &sess.temp_video_path,
-            finalized_audio_path.as_deref(),
+            &finalized_audio_tracks,
             &sess.final_output_path,
             sess.config.audio_bitrate_kbps,
         )?;
 
         // Clean up temporary streams
         let _ = fs::remove_file(&sess.temp_video_path);
-        if let Some(ref ap) = sess.temp_audio_path {
+        for ap in &sess.temp_audio_paths {
             let _ = fs::remove_file(ap);
         }
 
@@ -505,7 +536,11 @@ impl RecordingCoordinator {
         };
 
         let audio_mode_str = if confirmed_sys && confirmed_mic {
-            "System + Mic"
+            if has_separate_tracks {
+                "System + Mic (Separate Tracks)"
+            } else {
+                "System + Mic"
+            }
         } else if confirmed_sys {
             "System Audio"
         } else if confirmed_mic {
@@ -537,6 +572,7 @@ impl RecordingCoordinator {
             audio_mode: audio_mode_str.to_string(),
             has_system_audio: confirmed_sys,
             has_mic_audio: confirmed_mic,
+            has_separate_audio_tracks: has_separate_tracks,
             capture_mode: capture_mode_str.to_string(),
             source_name: sess.source_name.clone(),
             is_lossless: sess.config.quality_preset == QualityPreset::Lossless,
@@ -696,17 +732,32 @@ fn run_video_capture_and_encode_loop(
     capture_cursor: bool,
 ) -> Result<(), String> {
     let mut wgc_capturer: Option<WgcD3D11Capturer> = None;
+    #[cfg(windows)]
     let mut capture_backend = String::from("Windows Graphics Capture (D3D11)");
+    #[cfg(target_os = "macos")]
+    let mut capture_backend = String::from("macOS AVFoundation / CoreGraphics");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut capture_backend = String::from("Linux X11 / PipeWire Capture");
 
     if let Some(hwnd_val) = window_hwnd {
         match WgcD3D11Capturer::new_for_window(hwnd_val, capture_cursor) {
             Ok(c) => wgc_capturer = Some(c),
             Err(wgc_err) => {
-                // Verify GDI PrintWindow works before falling back
-                let hwnd = windows::Win32::Foundation::HWND(hwnd_val as *mut _);
-                match capture_window_frame_gdi(hwnd, capture_cursor) {
+                // Verify fallback window capture works before falling back
+                match capture_window_frame_by_handle(hwnd_val, capture_cursor) {
                     Ok(_) => {
-                        capture_backend = "Win32 PrintWindow (Hardware Content)".to_string();
+                        #[cfg(windows)]
+                        {
+                            capture_backend = "Win32 PrintWindow (Hardware Content)".to_string();
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            capture_backend = "macOS CoreGraphics Window Capture".to_string();
+                        }
+                        #[cfg(all(not(windows), not(target_os = "macos")))]
+                        {
+                            capture_backend = "Linux X11 Window Capture".to_string();
+                        }
                     }
                     Err(_) => {
                         let _ = init_tx.send(Err(wgc_err));
@@ -719,11 +770,17 @@ fn run_video_capture_and_encode_loop(
         match WgcD3D11Capturer::new_for_monitor(mon_h, crop_box, capture_cursor) {
             Ok(c) => wgc_capturer = Some(c),
             Err(_) => {
-                capture_backend = "Win32 Desktop GDI Capture".to_string();
+                #[cfg(windows)]
+                {
+                    capture_backend = "Win32 Desktop GDI Capture".to_string();
+                }
             }
         }
     } else {
-        capture_backend = "Win32 Virtual Desktop Region Capture".to_string();
+        #[cfg(windows)]
+        {
+            capture_backend = "Win32 Virtual Desktop Region Capture".to_string();
+        }
     }
 
     let (cap_w, cap_h) = wgc_capturer
@@ -806,8 +863,8 @@ fn run_video_capture_and_encode_loop(
                                 }
                             }
                         } else if let Some(hwnd_val) = window_hwnd {
-                            let hwnd = windows::Win32::Foundation::HWND(hwnd_val as *mut _);
-                            if let Ok((buf, _, _)) = capture_window_frame_gdi(hwnd, capture_cursor)
+                            if let Ok((buf, _, _)) =
+                                capture_window_frame_by_handle(hwnd_val, capture_cursor)
                             {
                                 if buf.len() == (cap_w * cap_h * 4) as usize {
                                     cached_frame = Arc::new(buf);
@@ -829,18 +886,15 @@ fn run_video_capture_and_encode_loop(
                 }
             }
         } else if let Some(hwnd_val) = window_hwnd {
-            let hwnd = windows::Win32::Foundation::HWND(hwnd_val as *mut _);
-            unsafe {
-                if !windows::Win32::UI::WindowsAndMessaging::IsWindow(hwnd).as_bool() {
-                    *session_warning.lock() = Some(
-                        "Target application window was closed. Recording was automatically stopped and saved."
-                            .to_string(),
-                    );
-                    auto_stopped.store(true, Ordering::SeqCst);
-                    break;
-                }
+            if !is_window_alive(hwnd_val) {
+                *session_warning.lock() = Some(
+                    "Target application window was closed. Recording was automatically stopped and saved."
+                        .to_string(),
+                );
+                auto_stopped.store(true, Ordering::SeqCst);
+                break;
             }
-            if let Ok((buf, bw, bh)) = capture_window_frame_gdi(hwnd, capture_cursor) {
+            if let Ok((buf, bw, bh)) = capture_window_frame_by_handle(hwnd_val, capture_cursor) {
                 if bw == cap_w && bh == cap_h {
                     cached_frame = Arc::new(buf);
                 } else {

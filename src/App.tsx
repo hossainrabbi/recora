@@ -98,6 +98,7 @@ export const App: React.FC = () => {
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>("high");
   const [preferHardware, setPreferHardware] = useState<boolean>(true);
   const [audioMode, setAudioMode] = useState<AudioMode>("system_and_mic");
+  const [separateAudioTracks, setSeparateAudioTracks] = useState<boolean>(true);
   const [micDeviceId, setMicDeviceId] = useState<string | null>(null);
   const [sysDeviceId, setSysDeviceId] = useState<string | null>(null);
   const [micVolume, setMicVolume] = useState<number>(1.0);
@@ -163,6 +164,7 @@ export const App: React.FC = () => {
       setQualityPreset(ov.settings.default_quality_preset);
       setPreferHardware(ov.settings.prefer_hardware_encoder);
       setAudioMode(ov.settings.default_audio_mode);
+      setSeparateAudioTracks(ov.settings.separate_audio_tracks ?? true);
       setMicDeviceId(ov.settings.preferred_mic_device_id);
       setSysDeviceId(ov.settings.preferred_system_device_id);
       setMicVolume(ov.settings.mic_volume);
@@ -367,6 +369,7 @@ export const App: React.FC = () => {
         quality_preset: qualityPreset,
         prefer_hardware: preferHardware,
         audio_mode: audioMode,
+        separate_audio_tracks: separateAudioTracks,
         mic_device_id: micDeviceId,
         system_device_id: sysDeviceId,
         mic_volume: micVolume,
@@ -1204,6 +1207,25 @@ export const App: React.FC = () => {
                       />
                       <span>Show mouse cursor in video</span>
                     </label>
+                    <label
+                      className="flex items-center gap-2 text-slate-300 cursor-pointer"
+                      title="Save PC sound and Microphone on separate audio tracks so you can mute or remove either one in video editors like Premiere Pro, DaVinci Resolve, or CapCut."
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={isRecActive || !(isSystemAudioEnabled && isMicEnabled)}
+                        checked={separateAudioTracks}
+                        onChange={(e) => setSeparateAudioTracks(e.target.checked)}
+                        className="rounded accent-emerald-500 disabled:opacity-50"
+                      />
+                      <span
+                        className={
+                          !(isSystemAudioEnabled && isMicEnabled) ? "opacity-50" : ""
+                        }
+                      >
+                        Separate PC & Mic tracks (editors)
+                      </span>
+                    </label>
                   </div>
                 </div>
               )}
@@ -1321,8 +1343,16 @@ export const App: React.FC = () => {
                         )}
 
                         <div className="flex items-center justify-between text-[11px] text-slate-400">
-                          <span>
+                          <span className="flex items-center gap-1.5">
                             {rec.width}×{rec.height} • {rec.fps} FPS
+                            {rec.has_separate_audio_tracks && (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-medium"
+                                title="System Audio and Microphone are saved on separate tracks"
+                              >
+                                2 Audio Tracks
+                              </span>
+                            )}
                           </span>
                           <span className="font-mono text-emerald-400 font-medium">
                             {formatBytes(rec.file_size_bytes)}
@@ -1565,6 +1595,25 @@ export const App: React.FC = () => {
               </div>
 
               <div className="space-y-2 pt-2 border-t border-slate-800">
+                <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.separate_audio_tracks ?? true}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setSettings({
+                        ...settings,
+                        separate_audio_tracks: next,
+                      });
+                      setSeparateAudioTracks(next);
+                    }}
+                    className="rounded accent-emerald-500"
+                  />
+                  <span>
+                    Save PC sound & Microphone on separate audio tracks (for video editors like Premiere Pro, DaVinci Resolve, CapCut)
+                  </span>
+                </label>
+
                 <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"

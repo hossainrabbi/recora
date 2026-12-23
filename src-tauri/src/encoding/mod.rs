@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{
@@ -10,7 +9,26 @@ use std::sync::{
 };
 use std::time::Instant;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[cfg(not(windows))]
+trait CommandNoWindowExt {
+    fn creation_flags(&mut self, _flags: u32) -> &mut Self;
+}
+
+#[cfg(not(windows))]
+impl CommandNoWindowExt for Command {
+    fn creation_flags(&mut self, _flags: u32) -> &mut Self {
+        self
+    }
+}
+
+#[cfg(not(windows))]
+const CREATE_NO_WINDOW: u32 = 0;
 
 static CACHED_CAPABILITIES: OnceLock<EncoderCapabilities> = OnceLock::new();
 
@@ -65,22 +83,28 @@ pub struct ExportProgressEvent {
 }
 
 pub fn locate_ffmpeg() -> Option<PathBuf> {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+
+    let bin_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+
     // 1. Check alongside current executable or in binaries/ subdir
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sidecar = dir.join("ffmpeg.exe");
+            let sidecar = dir.join(bin_name);
             if sidecar.is_file() {
                 return Some(sidecar);
             }
-            let bin_sub = dir.join("binaries").join("ffmpeg.exe");
+            let bin_sub = dir.join("binaries").join(bin_name);
             if bin_sub.is_file() {
                 return Some(bin_sub);
             }
         }
     }
 
-    // 2. Check PATH via where.exe
-    if let Ok(out) = Command::new("where.exe")
+    // 2. Check PATH via where.exe (Windows) or which (macOS/Linux)
+    let lookup_cmd = if cfg!(windows) { "where.exe" } else { "which" };
+    if let Ok(out) = Command::new(lookup_cmd)
         .arg("ffmpeg")
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -96,7 +120,8 @@ pub fn locate_ffmpeg() -> Option<PathBuf> {
         }
     }
 
-    // 3. Check WinGet Links and Packages directory
+    // 3. Check WinGet Links and Packages directory (Windows)
+    #[cfg(windows)]
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let base = PathBuf::from(&local_app_data)
             .join("Microsoft")
@@ -118,10 +143,14 @@ pub fn locate_ffmpeg() -> Option<PathBuf> {
         }
     }
 
-    // 4. Common static locations
+    // 4. Common static locations (Windows, macOS Homebrew, Linux)
     for candidate in [
         r"C:\ffmpeg\bin\ffmpeg.exe",
         r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+        "/snap/bin/ffmpeg",
     ] {
         let p = PathBuf::from(candidate);
         if p.is_file() {
@@ -200,6 +229,7 @@ fn probe_encoder_capabilities() -> EncoderCapabilities {
         ("h264_qsv", "Intel QuickSync H.264 (Hardware)", true, "Intel"),
         ("h264_amf", "AMD AMF H.264 (Hardware)", true, "AMD"),
         ("h264_mf", "Windows MediaFoundation H.264", true, "Microsoft"),
+        ("h264_videotoolbox", "Apple VideoToolbox H.264 (Hardware)", true, "Apple"),
         ("libx264", "x264 CPU Software Encoder", false, "CPU"),
     ];
 
@@ -220,6 +250,7 @@ fn probe_encoder_capabilities() -> EncoderCapabilities {
         ("hevc_qsv", "Intel QuickSync HEVC/H.265 (Hardware)", true, "Intel"),
         ("hevc_amf", "AMD AMF HEVC/H.265 (Hardware)", true, "AMD"),
         ("hevc_mf", "Windows MediaFoundation HEVC/H.265", true, "Microsoft"),
+        ("hevc_videotoolbox", "Apple VideoToolbox HEVC/H.265 (Hardware)", true, "Apple"),
         ("libx265", "x265 CPU Software Encoder", false, "CPU"),
     ];
 
@@ -595,19 +626,20 @@ impl RealtimeVideoEncoder {
     }
 }
 
-/// Muxes the encoded video stream and synchronized WAV audio stream into the final MP4/MKV file
-/// using stream-copy (`-c:v copy`) for instantaneous finalization without re-encoding video.
-pub fn finalize_recording_mux(
+/// Muxes the encoded video stream and one or more synchronized WAV audio tracks into the final
+/// MP4/MKV file using stream-copy (`-c:v copy`) for instantaneous finalization without re-encoding video.
+pub fn finalize_recording_mux_tracks(
     temp_video_path: &Path,
-    temp_audio_path: Option<&Path>,
+    audio_tracks: &[(PathBuf, String)],
     final_output_path: &Path,
     audio_bitrate_kbps: u32,
 ) -> Result<u64, String> {
     let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found during finalization.")?;
 
-    let has_valid_audio = temp_audio_path
-        .and_then(|p| fs::metadata(p).ok().map(|m| m.len() > 128))
-        .unwrap_or(false);
+    let valid_tracks: Vec<&(PathBuf, String)> = audio_tracks
+        .iter()
+        .filter(|(p, _)| fs::metadata(p).map(|m| m.len() > 128).unwrap_or(false))
+        .collect();
 
     let mut args: Vec<String> = vec![
         "-y".into(),
@@ -618,24 +650,36 @@ pub fn finalize_recording_mux(
         temp_video_path.to_string_lossy().to_string(),
     ];
 
-    if has_valid_audio {
-        if let Some(aud) = temp_audio_path {
-            args.push("-i".into());
-            args.push(aud.to_string_lossy().to_string());
+    for (track_path, _) in &valid_tracks {
+        args.push("-i".into());
+        args.push(track_path.to_string_lossy().to_string());
+    }
+
+    if !valid_tracks.is_empty() {
+        args.extend(["-map".into(), "0:v:0".into()]);
+        for idx in 0..valid_tracks.len() {
+            args.extend(["-map".into(), format!("{}:a:0", idx + 1)]);
+        }
+
+        args.extend(["-c:v".into(), "copy".into()]);
+
+        let clamped_bitrate = format!("{}k", audio_bitrate_kbps.clamp(64, 320));
+        for (idx, (_, title)) in valid_tracks.iter().enumerate() {
             args.extend([
-                "-map".into(),
-                "0:v:0".into(),
-                "-map".into(),
-                "1:a:0".into(),
-                "-c:v".into(),
-                "copy".into(),
-                "-c:a".into(),
+                format!("-c:a:{}", idx),
                 "aac".into(),
-                "-b:a".into(),
-                format!("{}k", audio_bitrate_kbps.clamp(64, 320)),
-                "-shortest".into(),
+                format!("-b:a:{}", idx),
+                clamped_bitrate.clone(),
+                format!("-metadata:s:a:{}", idx),
+                format!("title={}", title),
+                format!("-metadata:s:a:{}", idx),
+                format!("handler_name={}", title),
+                format!("-disposition:a:{}", idx),
+                if idx == 0 { "default".into() } else { "0".into() },
             ]);
         }
+
+        args.push("-shortest".into());
     } else {
         args.extend(["-c:v".into(), "copy".into()]);
     }
@@ -663,6 +707,19 @@ pub fn finalize_recording_mux(
     }
 
     validate_video_file(final_output_path)
+}
+
+/// Muxes the encoded video stream and a single synchronized WAV audio stream into the final MP4/MKV file.
+pub fn finalize_recording_mux(
+    temp_video_path: &Path,
+    temp_audio_path: Option<&Path>,
+    final_output_path: &Path,
+    audio_bitrate_kbps: u32,
+) -> Result<u64, String> {
+    let tracks: Vec<(PathBuf, String)> = temp_audio_path
+        .map(|p| vec![(p.to_path_buf(), "Audio".to_string())])
+        .unwrap_or_default();
+    finalize_recording_mux_tracks(temp_video_path, &tracks, final_output_path, audio_bitrate_kbps)
 }
 
 /// Validates that an exported or recorded media file exists, is non-empty, and has a valid container header.
@@ -765,9 +822,16 @@ where
     ];
 
     if req.export_mode == "original" && req.preset.as_deref() != Some("lossless") {
-        // OPTION 1: Stream copy / remux without re-encoding
-        args.extend(["-c".into(), "copy".into()]);
+        // OPTION 1: Stream copy / remux without re-encoding (preserve all audio tracks)
+        args.extend(["-map".into(), "0".into(), "-c".into(), "copy".into()]);
     } else {
+        // Preserve all audio tracks unless audio is explicitly stripped
+        if req.audio_codec == "none" {
+            args.extend(["-map".into(), "0:v:0".into()]);
+        } else {
+            args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a?".into()]);
+        }
+
         // Video Filters (Resolution & FPS)
         let mut vf_parts = Vec::new();
         match req.resolution.as_str() {

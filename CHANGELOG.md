@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- **Separate Multi-Track Audio Recording (`src-tauri/src/audio/mod.rs`, `src-tauri/src/encoding/mod.rs`, `src-tauri/src/recording/mod.rs`)**:
+  - Enabled by default when recording **System Sound + Microphone**: PC/system audio and microphone are now written to separate synchronized 48kHz WAV tracks and muxed as distinct labeled AAC streams inside the MP4 container (`Track 1: System Audio`, `Track 2: Microphone`).
+  - Video editors (Premiere Pro, DaVinci Resolve, CapCut, Filmora, Kdenlive, etc.) automatically load system sound and microphone on **separate timelines**, allowing you to mute, remove, or edit either track independently.
+  - Added a **Separate PC & Mic tracks (editors)** toggle in the Recorder **Options** drawer and in **Settings** (`separate_audio_tracks`, defaults to `true`, backward-compatible with existing `settings.json`).
+  - Added a `2 Audio Tracks` badge on multi-track recordings in the **Videos** library.
+
+### Fixed
+- **Export Multi-Track Preservation (`src-tauri/src/encoding/mod.rs`)**:
+  - Updated FFmpeg export/remux commands to use `-map 0` (stream copy) and `-map 0:v:0 -map 0:a?` (re-encode) so all separate audio tracks are preserved during export and compression instead of dropping Track 2.
+
+---
+
 ## [1.0.0] - 2026-10-18
 
 ### Added

@@ -53,6 +53,10 @@ impl Default for ShortcutSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub output_directory: String,
@@ -60,6 +64,8 @@ pub struct AppSettings {
     pub default_fps: u32,
     pub default_resolution: String, // "source", "2160p", "1440p", "1080p", "720p"
     pub default_audio_mode: AudioMode,
+    #[serde(default = "default_true")]
+    pub separate_audio_tracks: bool,
     pub preferred_mic_device_id: Option<String>,
     pub preferred_system_device_id: Option<String>,
     pub mic_volume: f32,
@@ -87,6 +93,7 @@ impl Default for AppSettings {
             default_fps: 30,
             default_resolution: "source".to_string(),
             default_audio_mode: AudioMode::SystemAndMic,
+            separate_audio_tracks: true,
             preferred_mic_device_id: None,
             preferred_system_device_id: None,
             mic_volume: 1.0,
@@ -125,6 +132,8 @@ pub struct RecordingItem {
     pub audio_mode: String,
     pub has_system_audio: bool,
     pub has_mic_audio: bool,
+    #[serde(default)]
+    pub has_separate_audio_tracks: bool,
     pub capture_mode: String,
     pub source_name: String,
     pub is_lossless: bool,

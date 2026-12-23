@@ -84,6 +84,7 @@ export interface AppSettings {
   default_fps: number;
   default_resolution: string;
   default_audio_mode: AudioMode;
+  separate_audio_tracks: boolean;
   preferred_mic_device_id: string | null;
   preferred_system_device_id: string | null;
   mic_volume: number;
@@ -119,6 +120,7 @@ export interface RecordingItem {
   audio_mode: string;
   has_system_audio: boolean;
   has_mic_audio: boolean;
+  has_separate_audio_tracks?: boolean;
   capture_mode: string;
   source_name: string;
   is_lossless: boolean;
@@ -154,6 +156,7 @@ export interface StartRecordingConfig {
   quality_preset: QualityPreset;
   prefer_hardware: boolean;
   audio_mode: AudioMode;
+  separate_audio_tracks: boolean;
   mic_device_id: string | null;
   system_device_id: string | null;
   mic_volume: number;
