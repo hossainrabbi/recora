@@ -150,6 +150,7 @@ export const App: React.FC = () => {
   const [isTrimming, setIsTrimming] = useState<boolean>(false);
   const [countdownSeconds, setCountdownSeconds] = useState<number>(0);
   const [autoStopMinutes, setAutoStopMinutes] = useState<number>(0);
+  const [micNoiseSuppression, setMicNoiseSuppression] = useState<boolean>(false);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
   const [recoverableIds, setRecoverableIds] = useState<string[]>([]);
   const [isRecovering, setIsRecovering] = useState<boolean>(false);
@@ -181,6 +182,7 @@ export const App: React.FC = () => {
       setPreferHardware(ov.settings.prefer_hardware_encoder);
       setAudioMode(ov.settings.default_audio_mode);
       setSeparateAudioTracks(ov.settings.separate_audio_tracks ?? true);
+      setMicNoiseSuppression(ov.settings.mic_noise_suppression ?? false);
       setCountdownSeconds(ov.settings.countdown_seconds ?? 0);
       setAutoStopMinutes(ov.settings.auto_stop_minutes ?? 0);
       setMicDeviceId(ov.settings.preferred_mic_device_id);
@@ -450,6 +452,8 @@ export const App: React.FC = () => {
         prefer_hardware: preferHardware,
         audio_mode: audioMode,
         separate_audio_tracks: separateAudioTracks,
+        mic_noise_suppression: micNoiseSuppression,
+        filename_pattern: settings?.filename_pattern || null,
         mic_device_id: micDeviceId,
         system_device_id: sysDeviceId,
         mic_volume: micVolume,
@@ -783,7 +787,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="px-2.5 text-[10px] font-mono text-zinc-600">
-            v1.12.0
+            v1.13.0
           </div>
         </div>
       </aside>
@@ -1435,6 +1439,21 @@ export const App: React.FC = () => {
                         Separate PC & Mic tracks
                       </span>
                     </label>
+                    <label
+                      className="flex items-center gap-2 text-slate-300 cursor-pointer"
+                      title="Applies FFmpeg high-pass + noise reduction to the Microphone track only (reduces fan hum and static hiss)."
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={isRecActive || !isMicEnabled}
+                        checked={micNoiseSuppression}
+                        onChange={(e) => setMicNoiseSuppression(e.target.checked)}
+                        className="rounded accent-emerald-500 disabled:opacity-50"
+                      />
+                      <span className={!isMicEnabled ? "opacity-50" : ""}>
+                        Mic noise suppression
+                      </span>
+                    </label>
                   </div>
                 </div>
               )}
@@ -1762,6 +1781,20 @@ export const App: React.FC = () => {
                   <FolderOpen className="w-3.5 h-3.5 text-blue-400" /> Browse
                 </button>
               </div>
+              <div className="pt-2 border-t border-[#242429] space-y-1.5">
+                <label className="block text-[11px] font-medium text-zinc-400">
+                  Filename Pattern (tokens: <span className="font-mono text-zinc-300">{"{date}"}</span>, <span className="font-mono text-zinc-300">{"{time}"}</span>, <span className="font-mono text-zinc-300">{"{mode}"}</span>, <span className="font-mono text-zinc-300">{"{fps}"}</span>, <span className="font-mono text-zinc-300">{"{res}"}</span>)
+                </label>
+                <input
+                  type="text"
+                  value={settings.filename_pattern ?? "Recora_{date}_{time}"}
+                  onChange={(e) =>
+                    setSettings({ ...settings, filename_pattern: e.target.value })
+                  }
+                  placeholder="Recora_{date}_{time}"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-800 border border-slate-700 text-xs font-mono text-slate-100"
+                />
+              </div>
             </div>
 
             {/* Keyboard Shortcuts */}
@@ -1923,7 +1956,7 @@ export const App: React.FC = () => {
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
                 <div className="font-semibold text-slate-200 flex items-center gap-2">
-                  <span>Recora v1.12.0</span>
+                  <span>Recora v1.13.0</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                       capabilities.ffmpeg_available

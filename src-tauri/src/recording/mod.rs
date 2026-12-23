@@ -3,7 +3,7 @@ use crate::capture::{
     capture_screen_rect_gdi, capture_window_frame_by_handle, encode_bgra_preview_jpeg,
     enumerate_monitors, is_window_alive, CaptureError, RegionRect, WgcD3D11Capturer,
 };
-use crate::encoding::{finalize_recording_mux_tracks, RealtimeVideoEncoder};
+use crate::encoding::{finalize_recording_mux_tracks_ext, RealtimeVideoEncoder};
 use crate::storage::{
     get_available_disk_space, temp_work_dir, AudioMode, QualityPreset, RecordingItem,
     RecordingMode, StorageManager, VideoCodec,
@@ -39,6 +39,10 @@ pub struct StartRecordingConfig {
     pub audio_mode: AudioMode,
     #[serde(default = "default_true")]
     pub separate_audio_tracks: bool,
+    #[serde(default)]
+    pub mic_noise_suppression: bool,
+    #[serde(default)]
+    pub filename_pattern: Option<String>,
     pub mic_device_id: Option<String>,
     pub system_device_id: Option<String>,
     pub mic_volume: f32,
@@ -244,8 +248,42 @@ impl RecordingCoordinator {
             resolve_capture_target(&config)?;
 
         let session_id = uuid::Uuid::new_v4().to_string();
-        let timestamp_str = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-        let final_filename = format!("Recora_{}.mp4", timestamp_str);
+        let now = Utc::now();
+        let date_str = now.format("%Y-%m-%d").to_string();
+        let time_str = now.format("%H-%M-%S").to_string();
+        let mode_slug = match config.mode {
+            RecordingMode::Display => "display",
+            RecordingMode::Window => "window",
+            RecordingMode::Region => "region",
+        };
+        let raw_pattern = config
+            .filename_pattern
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Recora_{date}_{time}");
+        let expanded = raw_pattern
+            .replace("{date}", &date_str)
+            .replace("{time}", &time_str)
+            .replace("{mode}", mode_slug)
+            .replace("{fps}", &config.fps.to_string())
+            .replace("{res}", &config.resolution);
+        let sanitized: String = expanded
+            .chars()
+            .map(|c| {
+                if ['<', '>', ':', '"', '/', '\\', '|', '?', '*'].contains(&c) || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let base_name = sanitized.trim().trim_end_matches(".mp4");
+        let final_filename = if base_name.is_empty() {
+            format!("Recora_{}_{}.mp4", date_str, time_str)
+        } else {
+            format!("{}.mp4", base_name)
+        };
         let final_output_path = out_dir.join(&final_filename);
 
         let work_dir = temp_work_dir();
@@ -511,11 +549,12 @@ impl RecordingCoordinator {
         }
 
         // Mux video and audio track(s) into final MP4 container and verify
-        let mux_result = finalize_recording_mux_tracks(
+        let mux_result = finalize_recording_mux_tracks_ext(
             &sess.temp_video_path,
             &finalized_audio_tracks,
             &sess.final_output_path,
             sess.config.audio_bitrate_kbps,
+            sess.config.mic_noise_suppression,
         );
 
         // Always clean up temporary streams regardless of mux outcome

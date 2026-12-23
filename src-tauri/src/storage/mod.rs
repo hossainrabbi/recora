@@ -57,15 +57,23 @@ fn default_true() -> bool {
     true
 }
 
+fn default_filename_pattern() -> String {
+    "Recora_{date}_{time}".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub output_directory: String,
+    #[serde(default = "default_filename_pattern")]
+    pub filename_pattern: String,
     pub default_recording_mode: RecordingMode,
     pub default_fps: u32,
     pub default_resolution: String, // "source", "2160p", "1440p", "1080p", "720p"
     pub default_audio_mode: AudioMode,
     #[serde(default = "default_true")]
     pub separate_audio_tracks: bool,
+    #[serde(default)]
+    pub mic_noise_suppression: bool,
     #[serde(default)]
     pub countdown_seconds: u32,
     #[serde(default)]
@@ -93,11 +101,13 @@ impl Default for AppSettings {
         let default_dir = default_recordings_dir();
         Self {
             output_directory: default_dir.to_string_lossy().to_string(),
+            filename_pattern: default_filename_pattern(),
             default_recording_mode: RecordingMode::Display,
             default_fps: 30,
             default_resolution: "source".to_string(),
             default_audio_mode: AudioMode::SystemAndMic,
             separate_audio_tracks: true,
+            mic_noise_suppression: false,
             countdown_seconds: 0,
             auto_stop_minutes: 0,
             preferred_mic_device_id: None,

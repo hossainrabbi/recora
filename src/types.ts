@@ -80,11 +80,13 @@ export interface ShortcutSettings {
 
 export interface AppSettings {
   output_directory: string;
+  filename_pattern?: string;
   default_recording_mode: RecordingMode;
   default_fps: number;
   default_resolution: string;
   default_audio_mode: AudioMode;
   separate_audio_tracks: boolean;
+  mic_noise_suppression?: boolean;
   countdown_seconds?: number;
   auto_stop_minutes?: number;
   preferred_mic_device_id: string | null;
@@ -159,6 +161,8 @@ export interface StartRecordingConfig {
   prefer_hardware: boolean;
   audio_mode: AudioMode;
   separate_audio_tracks: boolean;
+  mic_noise_suppression?: boolean;
+  filename_pattern?: string | null;
   mic_device_id: string | null;
   system_device_id: string | null;
   mic_volume: number;

@@ -634,6 +634,25 @@ pub fn finalize_recording_mux_tracks(
     final_output_path: &Path,
     audio_bitrate_kbps: u32,
 ) -> Result<u64, String> {
+    finalize_recording_mux_tracks_ext(
+        temp_video_path,
+        audio_tracks,
+        final_output_path,
+        audio_bitrate_kbps,
+        false,
+    )
+}
+
+/// Muxes the encoded video stream and one or more synchronized WAV audio tracks into the final
+/// MP4/MKV file, optionally applying FFmpeg voice noise suppression (`highpass + afftdn`) to the
+/// Microphone track only.
+pub fn finalize_recording_mux_tracks_ext(
+    temp_video_path: &Path,
+    audio_tracks: &[(PathBuf, String)],
+    final_output_path: &Path,
+    audio_bitrate_kbps: u32,
+    mic_noise_suppression: bool,
+) -> Result<u64, String> {
     let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found during finalization.")?;
 
     let valid_tracks: Vec<&(PathBuf, String)> = audio_tracks
@@ -677,6 +696,12 @@ pub fn finalize_recording_mux_tracks(
                 format!("-disposition:a:{}", idx),
                 if idx == 0 { "default".into() } else { "0".into() },
             ]);
+            if mic_noise_suppression && title.eq_ignore_ascii_case("Microphone") {
+                args.extend([
+                    format!("-filter:a:{}", idx),
+                    "highpass=f=80,afftdn=nf=-25".into(),
+                ]);
+            }
         }
 
         args.push("-shortest".into());

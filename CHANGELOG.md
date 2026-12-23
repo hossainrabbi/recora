@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.13.0] - 2026-12-23
+
+### Added
+- **Auto-File Naming Pattern (`src-tauri/src/recording/mod.rs`, `src-tauri/src/storage/mod.rs`, `src/App.tsx`)**:
+  - Customize recorded filenames in **Settings** using `{date}`, `{time}`, `{mode}`, `{fps}`, and `{res}` tokens (default: `Recora_{date}_{time}`).
+- **Mic Noise Suppression (`src-tauri/src/encoding/mod.rs`, `src/App.tsx`)**:
+  - Optional toggle in the **Options** drawer that applies FFmpeg's `highpass=f=80,afftdn=nf=-25` voice cleanup filter exclusively to the Microphone track (reducing fan hum and static hiss without affecting PC audio).
+
+---
+
 ## [1.12.0] - 2026-12-23
 
 ### Added
