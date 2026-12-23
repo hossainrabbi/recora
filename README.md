@@ -39,10 +39,12 @@
 
 ### 2. Synchronized WASAPI Audio Engine (`src-tauri/src/audio/mod.rs`)
 - **Four Audio Modes**:
-  1. **System Sound + Microphone** (mixed into a synchronized stereo track)
+  1. **System Sound + Microphone** (separate labeled MP4 audio tracks for video editors by default — `Track 1: System Audio`, `Track 2: Microphone` — so you can mute or remove either track independently in Premiere Pro, DaVinci Resolve, CapCut, etc.)
   2. **System Sound Only** (`WASAPI Loopback`)
   3. **Microphone Only**
   4. **No Audio**
+- **Automatic Mid-Recording Disconnect Recovery**: If a microphone or Bluetooth headset disconnects and reconnects during a recording, Recora automatically re-initializes and reconnects every 350ms (falling back to the active default device when needed) so audio never dies mid-session.
+- **Live Taskbar Recording Badge**: Shows a live circular count badge directly on the Windows taskbar app icon (`0`–`59s`, `1m+`, red while recording, amber when paused) plus a live window title timer.
 - **Automatic Headphone & Headset Hotplug Detection**: Detects newly connected or disconnected Bluetooth/USB headsets and speakers automatically every 2.5 seconds without restarting the app.
 - **Bluetooth Headset (`eCommunications`) & Multi-Endpoint Support**: Automatically resolves Bluetooth headset microphones alongside built-in laptop microphone arrays, with independent `0%–200%` volume sliders, a clean pre-amp boost for quiet Bluetooth HFP mics, and live audio level meters.
 - **Sample-Accurate A/V Sync**: Uses a shared pause-aware clock and a silent WASAPI keep-alive renderer so system sound and voice stay synchronized across silent gaps and pause/resume cycles.

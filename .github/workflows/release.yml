@@ -1,4 +1,4 @@
-﻿name: Release â€” Build Windows Installers (.exe & .msi)
+﻿name: Release — Build Windows Installers (.exe & .msi)
 
 on:
   push:

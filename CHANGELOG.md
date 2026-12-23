@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.0] - 2026-12-23
+
+### Added
+- **Live Audio Activity Indicators (`src/App.tsx`)**: Added compact live level bars inside the `PC Sound` and `Mic` buttons while recording so you can confirm both tracks are capturing at a glance.
+- **Videos Library Search & Total Size (`src/App.tsx`)**: Added instant filename search and a compact total count + disk usage summary badge.
+- **Settings System Status & Maintenance Card (`src/App.tsx`)**: Displays `Recora v1.5.0`, live FFmpeg status, active GPU encoder, and a one-click **Clean Temp Files** button.
+
+### Fixed
+- **Release Workflow Name Encoding (`.github/workflows/release.yml`)**: Fixed the UTF-8 em-dash mojibake (`â€”` → `—`) in the GitHub Actions workflow title.
+
+### Changed
+- **Documentation (`README.md`)**: Updated feature documentation to cover separate multi-track audio recording, automatic mid-recording reconnect, and the live taskbar recording count badge.
+
+---
+
 ## [1.4.0] - 2026-12-23
 
 ### Changed

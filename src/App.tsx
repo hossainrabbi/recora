@@ -139,6 +139,8 @@ export const App: React.FC = () => {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState<string>("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [isCleaningTemp, setIsCleaningTemp] = useState<boolean>(false);
 
   // Notification banner
   const [banner, setBanner] = useState<{
@@ -879,6 +881,16 @@ export const App: React.FC = () => {
                       <VolumeX className="w-4 h-4 text-slate-500 shrink-0" />
                     )}
                     <span>PC Sound {isSystemAudioEnabled ? "On" : "Off"}</span>
+                    {isSystemAudioEnabled && isRecActive && (
+                      <div className="w-7 h-1.5 bg-white/10 rounded-full overflow-hidden ml-0.5">
+                        <div
+                          className="h-full bg-blue-400 transition-all duration-150"
+                          style={{
+                            width: `${Math.min(100, Math.round(activeSysLevel * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
                   </button>
 
                   <button
@@ -897,6 +909,16 @@ export const App: React.FC = () => {
                       <MicOff className="w-4 h-4 text-slate-500 shrink-0" />
                     )}
                     <span>Mic {isMicEnabled ? "On" : "Off"}</span>
+                    {isMicEnabled && isRecActive && (
+                      <div className="w-7 h-1.5 bg-white/10 rounded-full overflow-hidden ml-0.5">
+                        <div
+                          className="h-full bg-emerald-400 transition-all duration-150"
+                          style={{
+                            width: `${Math.min(100, Math.round(activeMicLevel * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
                   </button>
 
                   <button
@@ -1168,36 +1190,49 @@ export const App: React.FC = () => {
 
         {/* ==================== TAB 2: RECORDED VIDEOS LIBRARY ==================== */}
         {activeTab === "videos" && (
-          <div className="h-full flex flex-col min-h-0">
-            <div className="flex items-center justify-between mb-4 shrink-0">
+          <div className="h-full flex flex-col min-h-0 animate-fade-in">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
               <div>
-                <h2 className="text-base font-bold text-slate-100">
-                  Saved Videos ({recordings.length})
+                <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                  <span>Saved Videos</span>
+                  <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-[11px] font-mono text-slate-300 tabular-nums">
+                    {recordings.length} • {formatBytes(recordings.reduce((sum, r) => sum + r.file_size_bytes, 0))}
+                  </span>
                 </h2>
                 <p className="text-xs text-slate-400 truncate max-w-lg">
-                  Folder: {outputDir}
+                  {outputDir}
                 </p>
               </div>
 
               <div className="flex items-center gap-2">
+                {recordings.length > 0 && (
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search videos..."
+                    className="w-44 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                )}
                 <button
                   onClick={() => api.getRecordings().then(setRecordings)}
-                  className="px-3 py-1.5 rounded-lg bg-surface-900 hover:bg-surface-800 border border-slate-800 text-xs text-slate-300 flex items-center gap-1.5"
+                  className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-300"
+                  title="Refresh list"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                  <RefreshCw className="w-3.5 h-3.5" />
                 </button>
                 <button
                   onClick={() => outputDir && api.openOutputFolder(outputDir)}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-xs text-blue-300 font-medium flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-400/30 text-xs text-blue-200 font-medium flex items-center gap-1.5"
                 >
-                  <FolderOpen className="w-3.5 h-3.5" /> Open in Explorer
+                  <FolderOpen className="w-3.5 h-3.5" /> Explorer
                 </button>
               </div>
             </div>
 
             {recordings.length === 0 ? (
-              <div className="flex-1 bg-surface-900 border border-slate-800/80 rounded-2xl flex flex-col items-center justify-center p-12 text-center">
-                <Film className="w-12 h-12 text-slate-700 mb-3" />
+              <div className="flex-1 glass-panel rounded-2xl flex flex-col items-center justify-center p-12 text-center">
+                <Film className="w-12 h-12 text-slate-600 mb-3" />
                 <h3 className="text-sm font-semibold text-slate-200">
                   No Videos Recorded Yet
                 </h3>
@@ -1213,7 +1248,13 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pr-1 pb-6">
-                {recordings.map((rec) => (
+                {recordings
+                  .filter((r) =>
+                    !searchQuery.trim()
+                      ? true
+                      : r.filename.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                  )
+                  .map((rec) => (
                   <div
                     key={rec.id}
                     className="glass-panel rounded-2xl overflow-hidden flex flex-col justify-between hover:-translate-y-0.5 hover:border-white/20 hover:shadow-2xl transition-all duration-200 group"
@@ -1390,7 +1431,7 @@ export const App: React.FC = () => {
 
         {/* ==================== TAB 4: CLEAN SETTINGS ==================== */}
         {activeTab === "settings" && settings && (
-          <div className="max-w-2xl mx-auto w-full space-y-4 overflow-y-auto pr-1 pb-6">
+          <div className="max-w-2xl mx-auto w-full space-y-4 overflow-y-auto pr-1 pb-6 animate-fade-in">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-slate-100">Settings</h2>
@@ -1400,14 +1441,14 @@ export const App: React.FC = () => {
               </div>
               <button
                 onClick={() => handleSaveSettings(settings)}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm"
+                className="px-4 py-2 rounded-xl bg-gradient-to-b from-blue-500 to-blue-600 hover:from-blue-400 hover:to-blue-500 text-white text-xs font-semibold shadow-md shadow-blue-500/25 transition"
               >
                 Save Changes
               </button>
             </div>
 
             {/* Save Folder */}
-            <div className="bg-surface-900 border border-slate-800/90 rounded-2xl p-4 space-y-3">
+            <div className="glass-panel rounded-2xl p-4 space-y-3">
               <label className="block text-xs font-semibold text-slate-200">
                 Where to Save Recordings
               </label>
@@ -1431,7 +1472,7 @@ export const App: React.FC = () => {
                       handleSaveSettings(next);
                     }
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs text-slate-200 flex items-center gap-1.5 transition"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-blue-400" /> Browse
                 </button>
@@ -1439,7 +1480,7 @@ export const App: React.FC = () => {
             </div>
 
             {/* Keyboard Shortcuts */}
-            <div className="bg-surface-900 border border-slate-800/90 rounded-2xl p-4 space-y-3">
+            <div className="glass-panel rounded-2xl p-4 space-y-3">
               <div className="text-xs font-semibold text-slate-200">
                 Keyboard Shortcuts
               </div>
@@ -1494,7 +1535,7 @@ export const App: React.FC = () => {
             </div>
 
             {/* Defaults & Behavior */}
-            <div className="bg-surface-900 border border-slate-800/90 rounded-2xl p-4 space-y-3 text-xs">
+            <div className="glass-panel rounded-2xl p-4 space-y-3 text-xs">
               <div className="font-semibold text-slate-200">
                 Recording Preferences
               </div>
@@ -1591,6 +1632,47 @@ export const App: React.FC = () => {
                   </span>
                 </label>
               </div>
+            </div>
+
+            {/* System Status & Maintenance */}
+            <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-200 flex items-center gap-2">
+                  <span>Recora v1.5.0</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                      capabilities.ffmpeg_available
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                        : "bg-red-500/15 text-red-300 border-red-500/30"
+                    }`}
+                  >
+                    {capabilities.ffmpeg_available ? "FFmpeg Ready" : "FFmpeg Missing"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Encoder: <span className="font-mono text-slate-300">{capabilities.recommended_h264}</span>
+                </div>
+              </div>
+              <button
+                disabled={isCleaningTemp || isRecActive}
+                onClick={async () => {
+                  setIsCleaningTemp(true);
+                  try {
+                    const freed = await api.cleanTempFiles();
+                    setBanner({
+                      type: "success",
+                      text: `Cleaned temporary files (${formatBytes(freed)} freed).`,
+                    });
+                  } catch (err: any) {
+                    setBanner({ type: "error", text: String(err) });
+                  } finally {
+                    setIsCleaningTemp(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-50 border border-white/10 text-slate-200 font-medium transition"
+              >
+                {isCleaningTemp ? "Cleaning..." : "Clean Temp Files"}
+              </button>
             </div>
           </div>
         )}
