@@ -1353,7 +1353,7 @@ pub fn capture_screen_rect_gdi(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let w = (width & !1).max(2);
     let h = (height & !1).max(2);
-    let ffmpeg = crate::encoding::find_ffmpeg_binary();
+    let ffmpeg = crate::encoding::locate_ffmpeg().unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"));
 
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -1482,7 +1482,7 @@ impl WgcD3D11Capturer {
         h: u32,
         capture_cursor: bool,
     ) -> Result<Self, String> {
-        let ffmpeg = crate::encoding::find_ffmpeg_binary();
+        let ffmpeg = crate::encoding::locate_ffmpeg().unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"));
 
         #[cfg(target_os = "macos")]
         let mut cmd = {

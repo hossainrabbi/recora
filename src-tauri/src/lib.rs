@@ -317,19 +317,24 @@ fn spawn_taskbar_badge_updater(app: AppHandle) {
             if is_active {
                 // On Windows taskbar (16x16 overlay icons), a blinking red dot is far clearer than tiny text.
                 // Paused state shows a solid amber dot.
-                if is_recording {
-                    if blink_on {
-                        let rgba = render_taskbar_dot_rgba(false);
+                #[cfg(windows)]
+                {
+                    if is_recording {
+                        if blink_on {
+                            let rgba = render_taskbar_dot_rgba(false);
+                            let icon = tauri::image::Image::new_owned(rgba, 32, 32);
+                            let _ = main_win.set_overlay_icon(Some(icon));
+                        } else {
+                            let _ = main_win.set_overlay_icon(None);
+                        }
+                    } else {
+                        let rgba = render_taskbar_dot_rgba(true);
                         let icon = tauri::image::Image::new_owned(rgba, 32, 32);
                         let _ = main_win.set_overlay_icon(Some(icon));
-                    } else {
-                        let _ = main_win.set_overlay_icon(None);
                     }
-                } else {
-                    let rgba = render_taskbar_dot_rgba(true);
-                    let icon = tauri::image::Image::new_owned(rgba, 32, 32);
-                    let _ = main_win.set_overlay_icon(Some(icon));
                 }
+                #[cfg(not(windows))]
+                let _ = (is_recording, blink_on);
 
                 // Keep exact timer in native badge count (macOS/Linux) and window title (Windows hover / Alt+Tab)
                 let _ = main_win.set_badge_count(Some(whole_secs as i64));
@@ -345,6 +350,7 @@ fn spawn_taskbar_badge_updater(app: AppHandle) {
                 };
                 let _ = main_win.set_title(&title);
             } else {
+                #[cfg(windows)]
                 let _ = main_win.set_overlay_icon(None);
                 let _ = main_win.set_badge_count(None);
                 let _ = main_win.set_title("Recora");
@@ -356,6 +362,7 @@ fn spawn_taskbar_badge_updater(app: AppHandle) {
     });
 }
 
+#[cfg(windows)]
 fn render_taskbar_dot_rgba(paused: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
