@@ -240,8 +240,8 @@ npm.cmd run tauri build
 ### Building the Windows Installer & Output Locations
 Running `npm.cmd run tauri build` compiles the frontend and Rust backend in release mode and packages both Windows installers automatically:
 - **Standalone Executable**: `src-tauri/target/release/Recora.exe`
-- **NSIS Setup Installer (`.exe`)**: `src-tauri/target/release/bundle/nsis/Recora_2.0.0_x64-setup.exe`
-- **WiX Installer (`.msi`)**: `src-tauri/target/release/bundle/msi/Recora_2.0.0_x64_en-US.msi`
+- **NSIS Setup Installer (`.exe`)**: `src-tauri/target/release/bundle/nsis/Recora_2.1.0_x64-setup.exe`
+- **WiX Installer (`.msi`)**: `src-tauri/target/release/bundle/msi/Recora_2.1.0_x64_en-US.msi`
 
 See [`BUILD_AND_INSTALL.md`](BUILD_AND_INSTALL.md) for detailed step-by-step build instructions and [`TEST_REPORT.md`](TEST_REPORT.md) for verified test outputs.
 

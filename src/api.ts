@@ -118,6 +118,10 @@ export const api = {
     tauriInvoke<RecordingItem>("export_watermark", { id, text, corner }),
   exportSilenceCut: (id: string) =>
     tauriInvoke<RecordingItem>("export_silence_cut", { id }),
+  mergeRecordings: (ids: string[]) =>
+    tauriInvoke<RecordingItem>("merge_recordings", { ids }),
+  pickMediaFile: (filterKind: "audio" | "srt") =>
+    tauriInvoke<string | null>("pick_media_file", { filterKind }),
   openRecordingFile: (id: string) => tauriInvoke<void>("open_recording_file", { id }),
   revealRecordingInFolder: (id: string) =>
     tauriInvoke<void>("reveal_recording_in_folder", { id }),

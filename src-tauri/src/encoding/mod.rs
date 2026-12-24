@@ -1701,3 +1701,898 @@ pub fn export_remove_silence(source_path: &Path, output_path: &Path) -> Result<u
 
     validate_video_file(output_path)
 }
+
+// ---------------------------------------------------------------------------
+// Offline Multi-Track Video & Audio Timeline Editor Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorAudioStreamInfo {
+    pub stream_index: usize,
+    pub title: String,
+    pub codec: String,
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub waveform: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoEditorInfo {
+    pub duration_seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub audio_streams: Vec<EditorAudioStreamInfo>,
+    pub filmstrip: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorVideoClip {
+    pub start: f64,
+    pub end: f64,
+    pub speed: f64,
+    pub deleted: bool,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default)]
+    pub freeze_duration: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorBlurRegion {
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub w_pct: f64,
+    pub h_pct: f64,
+    pub start: f64,
+    pub end: f64,
+    #[serde(default = "default_blur_strength")]
+    pub strength: u32,
+}
+
+fn default_blur_strength() -> u32 {
+    16
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorTimedText {
+    pub text: String,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub start: f64,
+    pub end: f64,
+    #[serde(default = "default_font_size")]
+    pub font_size: u32,
+}
+
+fn default_font_size() -> u32 {
+    28
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorZoomKeyframe {
+    pub start: f64,
+    pub end: f64,
+    pub scale: f64,
+    pub x_pct: f64,
+    pub y_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorAudioTrackConfig {
+    pub stream_index: usize,
+    pub title: String,
+    pub muted: bool,
+    pub volume: f32,
+    pub noise_remove: bool,
+    pub normalize: bool,
+    pub remove_silence: bool,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub trim_start: f64,
+    pub trim_end: f64,
+    pub linked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineEditProject {
+    pub video_clips: Vec<EditorVideoClip>,
+    pub audio_tracks: Vec<EditorAudioTrackConfig>,
+    pub keep_separate_tracks: bool,
+    pub crop_aspect: String,
+    pub rotation: u32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub watermark_text: Option<String>,
+    pub watermark_position: Option<String>,
+    pub global_speed: f64,
+    #[serde(default)]
+    pub blur_regions: Vec<EditorBlurRegion>,
+    #[serde(default)]
+    pub timed_texts: Vec<EditorTimedText>,
+    #[serde(default)]
+    pub zoom_keyframes: Vec<EditorZoomKeyframe>,
+    #[serde(default)]
+    pub srt_path: Option<String>,
+    #[serde(default)]
+    pub extra_audio_path: Option<String>,
+    #[serde(default = "default_music_vol")]
+    pub extra_audio_volume: f32,
+    #[serde(default)]
+    pub auto_ducking: bool,
+}
+
+fn default_music_vol() -> f32 {
+    0.35
+}
+
+fn locate_ffprobe_for(ffmpeg_path: &Path) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+    if let Some(parent) = ffmpeg_path.parent() {
+        let candidate = parent.join(exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if Command::new(exe_name)
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return Some(PathBuf::from(exe_name));
+    }
+    None
+}
+
+fn extract_audio_waveform(
+    ffmpeg_path: &Path,
+    source_path: &Path,
+    audio_idx: usize,
+    bins: usize,
+) -> Vec<f32> {
+    let bins = bins.clamp(16, 240);
+    let out = Command::new(ffmpeg_path)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-map",
+            &format!("0:a:{}", audio_idx),
+            "-ac",
+            "1",
+            "-ar",
+            "800",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    let Ok(output) = out else {
+        return vec![0.1; bins];
+    };
+    if !output.status.success() || output.stdout.len() < 4 {
+        return vec![0.1; bins];
+    }
+
+    let sample_count = output.stdout.len() / 2;
+    let mut samples = Vec::with_capacity(sample_count);
+    for chunk in output.stdout.chunks_exact(2) {
+        let v = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
+        samples.push(v.abs());
+    }
+
+    let mut peaks = Vec::with_capacity(bins);
+    let step = (sample_count as f32 / bins as f32).max(1.0);
+    let mut max_peak = 0.01f32;
+    for b in 0..bins {
+        let start = ((b as f32) * step) as usize;
+        let end = (((b + 1) as f32) * step).ceil() as usize;
+        let slice_end = end.min(samples.len());
+        let mut p = 0.0f32;
+        if start < slice_end {
+            for &s in &samples[start..slice_end] {
+                if s > p {
+                    p = s;
+                }
+            }
+        }
+        if p > max_peak {
+            max_peak = p;
+        }
+        peaks.push(p);
+    }
+
+    for p in &mut peaks {
+        *p = (*p / max_peak).clamp(0.03, 1.0);
+    }
+    peaks
+}
+
+fn extract_filmstrip_data_urls(
+    ffmpeg_path: &Path,
+    source_path: &Path,
+    duration: f64,
+    count: usize,
+) -> Vec<String> {
+    use base64::Engine;
+    let count = count.clamp(4, 16);
+    let dur = duration.max(0.5);
+    let temp_dir = std::env::temp_dir().join(format!("recora_strip_{}", uuid::Uuid::new_v4()));
+    if fs::create_dir_all(&temp_dir).is_err() {
+        return Vec::new();
+    }
+
+    let fps = (count as f64 / dur).max(0.05);
+    let out_pattern = temp_dir.join("f_%02d.jpg");
+    let vf = format!("fps={:.4},scale=144:-2", fps);
+
+    let status = Command::new(ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-vf",
+            &vf,
+            "-frames:v",
+            &count.to_string(),
+            "-q:v",
+            "7",
+            &out_pattern.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let mut frames = Vec::new();
+    if status.map(|s| s.success()).unwrap_or(false) {
+        let mut paths: Vec<PathBuf> = fs::read_dir(&temp_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jpg"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            if let Ok(bytes) = fs::read(&p) {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                frames.push(format!("data:image/jpeg;base64,{}", encoded));
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&temp_dir);
+    frames
+}
+
+pub fn probe_video_editor_info(source_path: &Path) -> Result<VideoEditorInfo, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let mut duration = 0.0f64;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut fps = 30.0f64;
+    let mut audio_streams = Vec::new();
+
+    if let Some(ffprobe_path) = locate_ffprobe_for(&ffmpeg_path) {
+        if let Ok(out) = Command::new(&ffprobe_path)
+            .args([
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                &source_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                    if let Some(d_str) = json["format"]["duration"].as_str() {
+                        duration = d_str.parse::<f64>().unwrap_or(0.0);
+                    }
+                    if let Some(streams) = json["streams"].as_array() {
+                        let mut a_idx = 0usize;
+                        for s in streams {
+                            match s["codec_type"].as_str() {
+                                Some("video") if width == 0 => {
+                                    width = s["width"].as_u64().unwrap_or(0) as u32;
+                                    height = s["height"].as_u64().unwrap_or(0) as u32;
+                                    if let Some(r_str) = s["r_frame_rate"].as_str() {
+                                        let parts: Vec<&str> = r_str.split('/').collect();
+                                        if parts.len() == 2 {
+                                            let num = parts[0].parse::<f64>().unwrap_or(30.0);
+                                            let den = parts[1].parse::<f64>().unwrap_or(1.0);
+                                            if den > 0.0 {
+                                                fps = ((num / den) * 100.0).round() / 100.0;
+                                            }
+                                        }
+                                    }
+                                    if duration <= 0.0 {
+                                        if let Some(sd) = s["duration"].as_str() {
+                                            duration = sd.parse::<f64>().unwrap_or(0.0);
+                                        }
+                                    }
+                                }
+                                Some("audio") => {
+                                    let title = s["tags"]["title"]
+                                        .as_str()
+                                        .or_else(|| s["tags"]["handler_name"].as_str())
+                                        .filter(|t| !t.trim().is_empty())
+                                        .map(|t| t.trim().to_string())
+                                        .unwrap_or_else(|| {
+                                            if a_idx == 0 {
+                                                "System Audio".to_string()
+                                            } else if a_idx == 1 {
+                                                "Microphone".to_string()
+                                            } else {
+                                                format!("Audio Track {}", a_idx + 1)
+                                            }
+                                        });
+                                    let codec = s["codec_name"]
+                                        .as_str()
+                                        .unwrap_or("aac")
+                                        .to_uppercase();
+                                    let channels = s["channels"].as_u64().unwrap_or(2) as u16;
+                                    let sample_rate = s["sample_rate"]
+                                        .as_str()
+                                        .and_then(|v| v.parse::<u32>().ok())
+                                        .unwrap_or(48_000);
+                                    let waveform = extract_audio_waveform(
+                                        &ffmpeg_path,
+                                        source_path,
+                                        a_idx,
+                                        96,
+                                    );
+                                    audio_streams.push(EditorAudioStreamInfo {
+                                        stream_index: a_idx,
+                                        title,
+                                        codec,
+                                        channels,
+                                        sample_rate,
+                                        waveform,
+                                    });
+                                    a_idx += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let filmstrip = extract_filmstrip_data_urls(&ffmpeg_path, source_path, duration.max(1.0), 12);
+
+    Ok(VideoEditorInfo {
+        duration_seconds: duration.max(0.1),
+        width,
+        height,
+        fps,
+        audio_streams,
+        filmstrip,
+    })
+}
+
+pub fn export_frame_image(
+    source_path: &Path,
+    timestamp_seconds: f64,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+    let ts = format!("{:.3}", timestamp_seconds.max(0.0));
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &ts,
+            "-i",
+            &source_path.to_string_lossy(),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed exporting frame: {}", e))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("FFmpeg frame export failed: {}", stderr.trim()));
+    }
+    let size = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+    if size < 64 {
+        return Err("Exported image file is empty.".to_string());
+    }
+    Ok(size)
+}
+
+fn atempo_chain(speed: f64) -> String {
+    let mut s = speed.clamp(0.25, 4.0);
+    let mut parts = Vec::new();
+    while s > 2.0 {
+        parts.push("atempo=2.0".to_string());
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        s /= 0.5;
+    }
+    parts.push(format!("atempo={:.3}", s));
+    parts.join(",")
+}
+
+pub fn export_timeline_edit(
+    source_path: &Path,
+    output_path: &Path,
+    project: &TimelineEditProject,
+) -> Result<(u64, f64), String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let kept_clips: Vec<EditorVideoClip> = project
+        .video_clips
+        .iter()
+        .filter(|c| !c.deleted && c.end > c.start + 0.05)
+        .cloned()
+        .collect();
+    if kept_clips.is_empty() {
+        return Err(
+            "No video clips remaining on the timeline. Restore at least one clip.".to_string(),
+        );
+    }
+
+    let global_speed = project.global_speed.clamp(0.5, 2.0);
+    let mut filters: Vec<String> = Vec::new();
+    let mut v_concat_inputs = String::new();
+    let mut total_out_duration = 0.0f64;
+
+    for (i, clip) in kept_clips.iter().enumerate() {
+        let clip_speed = (clip.speed.clamp(0.5, 2.0) * global_speed).clamp(0.5, 4.0);
+        let seg_dur = (clip.end - clip.start).max(0.05);
+        total_out_duration += (seg_dur / clip_speed) + clip.freeze_duration.max(0.0);
+        let mut c_fx = format!(
+            "trim=start={:.3}:end={:.3},setpts=(PTS-STARTPTS)/{:.4}",
+            clip.start.max(0.0),
+            clip.end,
+            clip_speed
+        );
+        if clip.reverse {
+            c_fx.push_str(",reverse");
+        }
+        if clip.freeze_duration > 0.05 {
+            c_fx.push_str(&format!(
+                ",tpad=stop_mode=clone:stop_duration={:.2}",
+                clip.freeze_duration.min(10.0)
+            ));
+        }
+        filters.push(format!("[0:v:0]{}[v{}]", c_fx, i));
+        v_concat_inputs.push_str(&format!("[v{}]", i));
+    }
+
+    if kept_clips.len() > 1 {
+        filters.push(format!(
+            "{}concat=n={}:v=1:a=0[vbase]",
+            v_concat_inputs,
+            kept_clips.len()
+        ));
+    } else {
+        filters.push("[v0]null[vbase]".to_string());
+    }
+
+    let mut v_fx: Vec<String> = Vec::new();
+    match project.crop_aspect.as_str() {
+        "16:9" => v_fx.push("crop=min(iw\\,ih*16/9):min(ih\\,iw*9/16)".to_string()),
+        "9:16" => v_fx.push("crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9)".to_string()),
+        "1:1" => v_fx.push("crop=min(iw\\,ih):min(iw\\,ih)".to_string()),
+        "4:3" => v_fx.push("crop=min(iw\\,ih*4/3):min(ih\\,iw*3/4)".to_string()),
+        _ => {}
+    }
+    match project.rotation {
+        90 => v_fx.push("transpose=1".to_string()),
+        180 => v_fx.push("transpose=1,transpose=1".to_string()),
+        270 => v_fx.push("transpose=2".to_string()),
+        _ => {}
+    }
+    if project.flip_h {
+        v_fx.push("hflip".to_string());
+    }
+    if project.flip_v {
+        v_fx.push("vflip".to_string());
+    }
+    let br = project.brightness.clamp(-0.5, 0.5);
+    let ct = project.contrast.clamp(0.5, 2.0);
+    let sat = project.saturation.clamp(0.0, 2.5);
+    if br.abs() > 0.01 || (ct - 1.0).abs() > 0.01 || (sat - 1.0).abs() > 0.01 {
+        v_fx.push(format!(
+            "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+            br, ct, sat
+        ));
+    }
+    if let Some(ref text) = project.watermark_text {
+        let cleaned = text.trim();
+        if !cleaned.is_empty() {
+            let escaped = cleaned
+                .replace('\\', "\\\\")
+                .replace(':', "\\:")
+                .replace('\'', "\\'");
+            let (x_pos, y_pos) = match project.watermark_position.as_deref().unwrap_or("bottom-right")
+            {
+                "top-left" => ("24", "24"),
+                "top-right" => ("w-tw-24", "24"),
+                "bottom-left" => ("24", "h-th-24"),
+                _ => ("w-tw-24", "h-th-24"),
+            };
+            v_fx.push(format!(
+                "drawtext=text='{}':fontsize=24:fontcolor=white@0.9:x={}:y={}:box=1:boxcolor=black@0.45:boxborderw=8",
+                escaped, x_pos, y_pos
+            ));
+        }
+    }
+    // Timed text overlays
+    for tt in &project.timed_texts {
+        let cleaned = tt.text.trim();
+        if cleaned.is_empty() || tt.end <= tt.start {
+            continue;
+        }
+        let escaped = cleaned
+            .replace('\\', "\\\\")
+            .replace(':', "\\:")
+            .replace('\'', "\\'");
+        let x_ratio = tt.x_pct.clamp(0.0, 1.0);
+        let y_ratio = tt.y_pct.clamp(0.0, 1.0);
+        let fs_sz = tt.font_size.clamp(12, 96);
+        v_fx.push(format!(
+            "drawtext=text='{}':fontsize={}:fontcolor=white:x=(w-tw)*{:.3}:y=(h-th)*{:.3}:box=1:boxcolor=black@0.55:boxborderw=10:enable='between(t,{:.2},{:.2})'",
+            escaped, fs_sz, x_ratio, y_ratio, tt.start.max(0.0), tt.end
+        ));
+    }
+
+    // Optional SRT subtitle burn-in
+    if let Some(ref srt) = project.srt_path {
+        let trimmed = srt.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+            let escaped = trimmed.replace('\\', "/").replace(':', "\\:");
+            v_fx.push(format!("subtitles='{}'", escaped));
+        }
+    }
+
+    // Zoom keyframes (take first active keyframe via dynamic scale/crop expression)
+    if let Some(zk) = project.zoom_keyframes.first() {
+        let sc = zk.scale.clamp(1.05, 3.0);
+        if sc > 1.05 && zk.end > zk.start {
+            let cx = zk.x_pct.clamp(0.1, 0.9);
+            let cy = zk.y_pct.clamp(0.1, 0.9);
+            v_fx.push(format!(
+                "scale=w='if(between(t,{:.2},{:.2}),iw*{:.2},iw)':h='if(between(t,{:.2},{:.2}),ih*{:.2},ih)':eval=frame,crop=w='if(between(t,{:.2},{:.2}),iw/{:.2},iw)':h='if(between(t,{:.2},{:.2}),ih/{:.2},ih)':x='(iw-ow)*{:.2}':y='(ih-oh)*{:.2}'",
+                zk.start.max(0.0), zk.end, sc,
+                zk.start.max(0.0), zk.end, sc,
+                zk.start.max(0.0), zk.end, sc,
+                zk.start.max(0.0), zk.end, sc,
+                cx, cy
+            ));
+        }
+    }
+
+    v_fx.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string());
+    let mut cur_v_lbl = "vpre".to_string();
+    filters.push(format!("[vbase]{}[{}]", v_fx.join(","), cur_v_lbl));
+
+    // Blur / Privacy Box Regions (timed overlay with boxblur)
+    let valid_blurs: Vec<&EditorBlurRegion> = project
+        .blur_regions
+        .iter()
+        .filter(|b| b.end > b.start && b.w_pct > 0.01 && b.h_pct > 0.01)
+        .collect();
+    for (b_idx, b) in valid_blurs.iter().enumerate() {
+        let strength = b.strength.clamp(4, 32);
+        let base_lbl = format!("vb{}base", b_idx);
+        let crop_lbl = format!("vb{}crop", b_idx);
+        let blur_lbl = format!("vb{}blur", b_idx);
+        let next_lbl = format!("vb{}out", b_idx);
+        let x_p = b.x_pct.clamp(0.0, 0.95);
+        let y_p = b.y_pct.clamp(0.0, 0.95);
+        let w_p = b.w_pct.clamp(0.02, 1.0 - x_p);
+        let h_p = b.h_pct.clamp(0.02, 1.0 - y_p);
+        filters.push(format!("[{}]split=2[{}][{}]", cur_v_lbl, base_lbl, crop_lbl));
+        filters.push(format!(
+            "[{}]crop=iw*{:.3}:ih*{:.3}:iw*{:.3}:ih*{:.3},boxblur={}:2[{}]",
+            crop_lbl, w_p, h_p, x_p, y_p, strength, blur_lbl
+        ));
+        filters.push(format!(
+            "[{}][{}]overlay=W*{:.3}:H*{:.3}:enable='between(t,{:.2},{:.2})'[{}]",
+            base_lbl, blur_lbl, x_p, y_p, b.start.max(0.0), b.end, next_lbl
+        ));
+        cur_v_lbl = next_lbl;
+    }
+    filters.push(format!("[{}]null[vout]", cur_v_lbl));
+
+    let active_tracks: Vec<&EditorAudioTrackConfig> =
+        project.audio_tracks.iter().filter(|t| !t.muted).collect();
+
+    let mut out_audio_labels: Vec<(String, String)> = Vec::new();
+    for (t_idx, track) in active_tracks.iter().enumerate() {
+        let label_base = format!("a{}base", t_idx);
+        if track.linked {
+            let mut a_concat_inputs = String::new();
+            for (i, clip) in kept_clips.iter().enumerate() {
+                let clip_speed = (clip.speed.clamp(0.5, 2.0) * global_speed).clamp(0.5, 4.0);
+                let seg_label = format!("a{}c{}", t_idx, i);
+                let speed_f = if (clip_speed - 1.0).abs() > 0.01 {
+                    format!(",{}", atempo_chain(clip_speed))
+                } else {
+                    String::new()
+                };
+                filters.push(format!(
+                    "[0:a:{}]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS{}[{}]",
+                    track.stream_index,
+                    clip.start.max(0.0),
+                    clip.end,
+                    speed_f,
+                    seg_label
+                ));
+                a_concat_inputs.push_str(&format!("[{}]", seg_label));
+            }
+            if kept_clips.len() > 1 {
+                filters.push(format!(
+                    "{}concat=n={}:v=0:a=1[{}]",
+                    a_concat_inputs,
+                    kept_clips.len(),
+                    label_base
+                ));
+            } else {
+                filters.push(format!("[a{}c0]anull[{}]", t_idx, label_base));
+            }
+        } else {
+            let ts = track.trim_start.max(0.0);
+            let te = track.trim_end.max(ts + 0.1);
+            let speed_f = if (global_speed - 1.0).abs() > 0.01 {
+                format!(",{}", atempo_chain(global_speed))
+            } else {
+                String::new()
+            };
+            filters.push(format!(
+                "[0:a:{}]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS{}[{}]",
+                track.stream_index, ts, te, speed_f, label_base
+            ));
+        }
+
+        let mut a_fx: Vec<String> = Vec::new();
+        if track.noise_remove {
+            a_fx.push("highpass=f=80,afftdn=nf=-25".to_string());
+        }
+        if track.remove_silence {
+            a_fx.push("silenceremove=start_periods=1:start_duration=0.4:start_threshold=-40dB:stop_periods=-1:stop_duration=0.8:stop_threshold=-40dB".to_string());
+        }
+        if (track.volume - 1.0).abs() > 0.01 {
+            a_fx.push(format!("volume={:.2}", track.volume.clamp(0.0, 2.5)));
+        }
+        if track.normalize {
+            a_fx.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
+        }
+        if track.fade_in > 0.05 {
+            a_fx.push(format!("afade=t=in:st=0:d={:.2}", track.fade_in.min(10.0)));
+        }
+        if track.fade_out > 0.05 && total_out_duration > track.fade_out + 0.1 {
+            let st = (total_out_duration - track.fade_out).max(0.0);
+            a_fx.push(format!(
+                "afade=t=out:st={:.2}:d={:.2}",
+                st,
+                track.fade_out.min(10.0)
+            ));
+        }
+
+        let out_lbl = format!("a{}out", t_idx);
+        if a_fx.is_empty() {
+            filters.push(format!("[{}]anull[{}]", label_base, out_lbl));
+        } else {
+            filters.push(format!("[{}]{}[{}]", label_base, a_fx.join(","), out_lbl));
+        }
+        out_audio_labels.push((out_lbl, track.title.clone()));
+    }
+
+    let has_extra_music = project
+        .extra_audio_path
+        .as_deref()
+        .map(|p| !p.trim().is_empty() && Path::new(p.trim()).is_file())
+        .unwrap_or(false);
+
+    if has_extra_music {
+        let music_vol = project.extra_audio_volume.clamp(0.0, 2.0);
+        let music_dur = total_out_duration.max(0.5);
+        filters.push(format!(
+            "[1:a:0]atrim=start=0:end={:.2},asetpts=PTS-STARTPTS,volume={:.2},afade=t=out:st={:.2}:d=1.5[amusic]",
+            music_dur,
+            music_vol,
+            (music_dur - 1.5).max(0.0)
+        ));
+        out_audio_labels.push(("amusic".to_string(), "Background Music".to_string()));
+    }
+
+    let mut args: Vec<String> = vec![
+        "-y".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        source_path.to_string_lossy().to_string(),
+    ];
+
+    if let Some(ref music_p) = project.extra_audio_path {
+        if has_extra_music {
+            args.push("-stream_loop".to_string());
+            args.push("-1".to_string());
+            args.push("-i".to_string());
+            args.push(music_p.trim().to_string());
+        }
+    }
+
+    args.extend([
+        "-filter_complex".to_string(),
+        filters.join(";"),
+        "-map".to_string(),
+        "[vout]".to_string(),
+    ]);
+
+    if out_audio_labels.len() > 1 && project.auto_ducking {
+        let last_idx = args.iter().position(|a| a == "-filter_complex").unwrap() + 1;
+        let bg = &out_audio_labels[0].0;
+        let sc = &out_audio_labels[1].0;
+        args[last_idx].push_str(&format!(
+            ";[{}][{}]sidechaincompress=threshold=0.04:ratio=6:attack=50:release=350[bgduck];[bgduck][{}]amix=inputs=2:duration=longest:dropout_transition=2[amixed]",
+            bg, sc, sc
+        ));
+        args.push("-map".to_string());
+        args.push("[amixed]".to_string());
+    } else if out_audio_labels.len() > 1 && !project.keep_separate_tracks {
+        let mix_in: String = out_audio_labels
+            .iter()
+            .map(|(l, _)| format!("[{}]", l))
+            .collect();
+        let last_idx = args.iter().position(|a| a == "-filter_complex").unwrap() + 1;
+        args[last_idx].push_str(&format!(
+            ";{}amix=inputs={}:duration=longest:dropout_transition=2[amixed]",
+            mix_in,
+            out_audio_labels.len()
+        ));
+        args.push("-map".to_string());
+        args.push("[amixed]".to_string());
+    } else {
+        for (i, (lbl, title)) in out_audio_labels.iter().enumerate() {
+            args.push("-map".to_string());
+            args.push(format!("[{}]", lbl));
+            args.push(format!("-metadata:s:a:{}", i));
+            args.push(format!("title={}", title));
+        }
+    }
+
+    args.extend([
+        "-c:v".to_string(),
+        "libx264".to_string(),
+        "-preset".to_string(),
+        "fast".to_string(),
+        "-crf".to_string(),
+        "20".to_string(),
+        "-pix_fmt".to_string(),
+        "yuv420p".to_string(),
+    ]);
+
+    if !out_audio_labels.is_empty() {
+        args.extend([
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+        ]);
+    }
+
+    args.extend([
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output_path.to_string_lossy().to_string(),
+    ]);
+
+    let out = Command::new(&ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg timeline export: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Timeline export failed: {}", stderr.trim()));
+    }
+
+    let size = validate_video_file(output_path)?;
+    Ok((size, (total_out_duration * 10.0).round() / 10.0))
+}
+
+/// Concatenates two or more recordings into a single MP4 using FFmpeg concat demuxer.
+pub fn merge_video_recordings(paths: &[PathBuf], output_path: &Path) -> Result<u64, String> {
+    if paths.len() < 2 {
+        return Err("Select at least 2 recordings to merge.".to_string());
+    }
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found.")?;
+    let list_path = std::env::temp_dir().join(format!("recora_merge_{}.txt", uuid::Uuid::new_v4()));
+    let mut content = String::new();
+    for p in paths {
+        if !p.is_file() {
+            return Err(format!("Recording file missing: {}", p.display()));
+        }
+        let escaped = p.to_string_lossy().replace('\'', "'\\''");
+        content.push_str(&format!("file '{}'\n", escaped));
+    }
+    fs::write(&list_path, content).map_err(|e| format!("Failed writing merge list: {}", e))?;
+
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            &list_path.to_string_lossy(),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg merge: {}", e))?;
+
+    let _ = fs::remove_file(&list_path);
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Merge failed: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}

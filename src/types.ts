@@ -282,7 +282,10 @@ export const UI_LABELS: Record<
   },
 };
 
-export const APP_VERSION = "2.0.0";
+declare const __APP_VERSION__: string | undefined;
+
+export const APP_VERSION: string =
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.0";
 
 export function isNewerVersion(latestTag: string, currentVersion: string): boolean {
   const clean = (v: string) =>

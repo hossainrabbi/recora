@@ -58,6 +58,7 @@ import {
 } from "./types";
 import { ExportView } from "./components/ExportModal";
 import { RegionSelectorOverlay } from "./components/RegionSelectorOverlay";
+import { VideoEditorModal } from "./components/VideoEditorModal";
 import {
   AudioMeterBars,
   CustomSelect,
@@ -166,6 +167,34 @@ export const App: React.FC = () => {
   const [trimStart, setTrimStart] = useState<number>(0);
   const [trimEnd, setTrimEnd] = useState<number>(0);
   const [isTrimming, setIsTrimming] = useState<boolean>(false);
+  const [isMerging, setIsMerging] = useState<boolean>(false);
+  const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
+  const [filenamePattern, setFilenamePattern] = useState<string>(() => {
+    try {
+      return localStorage.getItem("recora_filename_pattern") || "Recora_{date}_{time}_{mode}";
+    } catch {
+      return "Recora_{date}_{time}_{mode}";
+    }
+  });
+  const [scheduledStartAt, setScheduledStartAt] = useState<number | null>(null);
+  const [customPresets, setCustomPresets] = useState<
+    Array<{
+      id: string;
+      name: string;
+      fps: number;
+      resolution: string;
+      audioMode: AudioMode;
+      qualityPreset: QualityPreset;
+    }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem("recora_custom_presets");
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [presetNameInput, setPresetNameInput] = useState<string>("");
   const [countdownSeconds, setCountdownSeconds] = useState<number>(0);
   const [autoStopMinutes, setAutoStopMinutes] = useState<number>(0);
   const [micNoiseSuppression, setMicNoiseSuppression] = useState<boolean>(false);
@@ -784,6 +813,18 @@ export const App: React.FC = () => {
   };
 
   startRecordingRef.current = handleStartRecording;
+
+  useEffect(() => {
+    if (!scheduledStartAt) return;
+    const ms = Math.max(0, scheduledStartAt - Date.now());
+    const timer = window.setTimeout(() => {
+      setScheduledStartAt(null);
+      if (recStatus.state === "idle") {
+        void startRecordingRef.current();
+      }
+    }, ms);
+    return () => window.clearTimeout(timer);
+  }, [scheduledStartAt, recStatus.state]);
   stopRecordingRef.current = handleStopRecording;
 
   // Auto-stop recording when timer limit is reached
@@ -1965,6 +2006,43 @@ export const App: React.FC = () => {
                     className="w-44 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500"
                   />
                 )}
+                {recordings.length >= 2 && (
+                  <button
+                    disabled={isMerging}
+                    onClick={async () => {
+                      const ids =
+                        selectedMergeIds.length >= 2
+                          ? selectedMergeIds
+                          : [recordings[1].id, recordings[0].id];
+                      setIsMerging(true);
+                      try {
+                        const merged = await api.mergeRecordings(ids);
+                        setRecordings((prev) => [merged, ...prev]);
+                        setSelectedMergeIds([]);
+                        setBanner({
+                          type: "success",
+                          text: `Merged ${ids.length} videos: ${merged.filename}`,
+                        });
+                      } catch (err: any) {
+                        setBanner({ type: "error", text: String(err) });
+                      } finally {
+                        setIsMerging(false);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-medium disabled:opacity-40 transition ${
+                      selectedMergeIds.length >= 2
+                        ? "bg-blue-600 hover:bg-blue-500 border-blue-500 text-white"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.08] text-slate-200"
+                    }`}
+                    title="Select 2+ videos or merge the 2 most recent recordings"
+                  >
+                    {isMerging
+                      ? "Merging..."
+                      : selectedMergeIds.length >= 2
+                      ? `Merge Selected (${selectedMergeIds.length})`
+                      : "Merge Latest 2"}
+                  </button>
+                )}
                 <button
                   onClick={() => api.getRecordings().then(setRecordings)}
                   className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-slate-300"
@@ -2031,6 +2109,25 @@ export const App: React.FC = () => {
                         ) : (
                           <Film className="w-10 h-10 text-slate-700" />
                         )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMergeIds((prev) =>
+                              prev.includes(rec.id)
+                                ? prev.filter((id) => id !== rec.id)
+                                : [...prev, rec.id]
+                            );
+                          }}
+                          className={`absolute top-2 left-2 z-10 w-5 h-5 rounded border flex items-center justify-center text-[11px] font-bold transition ${
+                            selectedMergeIds.includes(rec.id)
+                              ? "bg-blue-600 border-blue-400 text-white"
+                              : "bg-black/60 border-white/25 text-transparent hover:border-white/60"
+                          }`}
+                          title="Select for merging"
+                        >
+                          ✓
+                        </button>
                         <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[11px] font-mono text-white">
                           {formatDuration(rec.duration_seconds)}
                         </div>
@@ -2123,7 +2220,7 @@ export const App: React.FC = () => {
                             setTrimEnd(Math.max(0.5, Number(rec.duration_seconds.toFixed(1))));
                           }}
                           className="p-1.5 rounded hover:bg-[#2a2a32] text-zinc-400 hover:text-zinc-100"
-                          title="Trim / Cut"
+                          title="Edit in Studio Editor (Timeline / Cut / Audio)"
                         >
                           <Scissors className="w-3.5 h-3.5" />
                         </button>
@@ -2469,6 +2566,146 @@ export const App: React.FC = () => {
               </SettingRow>
             </div>
 
+            {/* Scheduled Recording & Custom Presets */}
+            <div className="glass-panel rounded-2xl p-4 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-slate-200">Scheduled Recording</div>
+                  <div className="text-[11px] text-slate-400">
+                    {scheduledStartAt
+                      ? `Starts in ~${Math.max(1, Math.ceil((scheduledStartAt - Date.now()) / 1000))}s`
+                      : "Automatically start recording after a delay"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {scheduledStartAt ? (
+                    <button
+                      onClick={() => setScheduledStartAt(null)}
+                      className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 font-medium"
+                    >
+                      Cancel Schedule
+                    </button>
+                  ) : (
+                    [1, 5, 10, 30].map((mins) => (
+                      <button
+                        key={mins}
+                        onClick={() => {
+                          setScheduledStartAt(Date.now() + mins * 60_000);
+                          setBanner({
+                            type: "info",
+                            text: `Scheduled recording to start in ${mins} minute(s).`,
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 font-medium"
+                      >
+                        +{mins}m
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-white/[0.07] space-y-2">
+                <div className="font-semibold text-slate-200">Output Filename Pattern</div>
+                <input
+                  type="text"
+                  value={filenamePattern}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilenamePattern(val);
+                    try {
+                      localStorage.setItem("recora_filename_pattern", val);
+                    } catch (_) {}
+                  }}
+                  placeholder="Recora_{date}_{time}_{mode}"
+                  className="w-full px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-slate-100 font-mono text-[11px]"
+                />
+                <div className="text-[11px] text-slate-400">
+                  Preview:{" "}
+                  <span className="font-mono text-emerald-300">
+                    {(filenamePattern || "Recora_{date}_{time}_{mode}")
+                      .replace("{date}", "2026-12-24")
+                      .replace("{time}", "14-30-00")
+                      .replace("{mode}", mode)
+                      .replace("{fps}", String(fps))
+                      .replace("{res}", resolution)}
+                    .mp4
+                  </span>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-white/[0.07] space-y-2.5">
+                <div className="font-semibold text-slate-200">Custom Recording Presets</div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={presetNameInput}
+                    onChange={(e) => setPresetNameInput(e.target.value)}
+                    placeholder="Preset name (e.g. Meeting 720p)"
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-slate-100 placeholder:text-slate-500"
+                  />
+                  <button
+                    onClick={() => {
+                      const name = presetNameInput.trim();
+                      if (!name) return;
+                      const next = [
+                        ...customPresets,
+                        {
+                          id: `p_${Date.now()}`,
+                          name,
+                          fps,
+                          resolution,
+                          audioMode,
+                          qualityPreset,
+                        },
+                      ];
+                      setCustomPresets(next);
+                      localStorage.setItem("recora_custom_presets", JSON.stringify(next));
+                      setPresetNameInput("");
+                      setBanner({ type: "success", text: `Saved preset "${name}".` });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+                  >
+                    Save Current
+                  </button>
+                </div>
+                {customPresets.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {customPresets.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10"
+                      >
+                        <button
+                          onClick={() => {
+                            setFps(p.fps);
+                            setResolution(p.resolution);
+                            setAudioMode(p.audioMode);
+                            setQualityPreset(p.qualityPreset);
+                            setBanner({ type: "info", text: `Applied preset "${p.name}".` });
+                          }}
+                          className="text-slate-200 hover:text-white font-medium"
+                        >
+                          {p.name} ({p.resolution}·{p.fps})
+                        </button>
+                        <button
+                          onClick={() => {
+                            const next = customPresets.filter((x) => x.id !== p.id);
+                            setCustomPresets(next);
+                            localStorage.setItem("recora_custom_presets", JSON.stringify(next));
+                          }}
+                          className="text-slate-500 hover:text-red-400 pl-1"
+                          title="Delete preset"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* System Status & Maintenance */}
             <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-1">
@@ -2585,7 +2822,7 @@ export const App: React.FC = () => {
                   }}
                   className="btn-ghost px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5"
                 >
-                  <Scissors className="w-3.5 h-3.5" /> Trim
+                  <Scissors className="w-3.5 h-3.5" /> Edit in Studio
                 </button>
                 <button
                   onClick={() => {
@@ -2635,122 +2872,17 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Lossless Trim Modal */}
+      {/* Offline Multi-Track Video & Audio Studio Editor */}
       {trimTarget && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-md panel-elevated rounded-xl p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <Scissors className="w-4 h-4 text-zinc-300" />
-                  Quick Trim
-                </h3>
-                <p className="text-xs text-zinc-400 truncate mt-0.5" title={trimTarget.filename}>
-                  {trimTarget.filename} ({formatDuration(trimTarget.duration_seconds)})
-                </p>
-              </div>
-              <button
-                onClick={() => !isTrimming && setTrimTarget(null)}
-                className="text-zinc-400 hover:text-white text-sm px-1"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <div className="flex justify-between mb-1 text-zinc-300">
-                  <span>Start Time</span>
-                  <span className="font-mono tabular-nums text-white">
-                    {formatDuration(trimStart)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0.5, trimTarget.duration_seconds - 0.2)}
-                  step={0.1}
-                  value={trimStart}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setTrimStart(Math.min(v, trimEnd - 0.2));
-                  }}
-                  className="w-full"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between mb-1 text-zinc-300">
-                  <span>End Time</span>
-                  <span className="font-mono tabular-nums text-white">
-                    {formatDuration(trimEnd)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.2}
-                  max={Math.max(0.5, trimTarget.duration_seconds)}
-                  step={0.1}
-                  value={trimEnd}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setTrimEnd(Math.max(v, trimStart + 0.2));
-                  }}
-                  className="w-full"
-                />
-              </div>
-
-              <div className="px-3 py-2 rounded-lg bg-[#111114] border border-[#242429] flex items-center justify-between">
-                <span className="text-zinc-400">New Clip Length</span>
-                <span className="font-mono font-semibold text-emerald-400 tabular-nums">
-                  {formatDuration(Math.max(0, trimEnd - trimStart))}
-                </span>
-              </div>
-
-              <p className="text-[11px] text-zinc-500">
-                Lossless cut — original file stays untouched and all separate audio tracks are preserved.
-              </p>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                disabled={isTrimming}
-                onClick={() => setTrimTarget(null)}
-                className="btn-ghost px-3.5 py-2 rounded-lg text-xs font-medium disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                disabled={isTrimming || trimEnd <= trimStart + 0.1}
-                onClick={async () => {
-                  setIsTrimming(true);
-                  try {
-                    const saved = await api.trimRecording(
-                      trimTarget.id,
-                      trimStart,
-                      trimEnd
-                    );
-                    const updated = await api.getRecordings();
-                    setRecordings(updated);
-                    setSelectedForExport(saved);
-                    setTrimTarget(null);
-                    setBanner({
-                      type: "success",
-                      text: `Trimmed copy saved: ${saved.filename} (${formatDuration(saved.duration_seconds)})`,
-                    });
-                  } catch (err: any) {
-                    setBanner({ type: "error", text: String(err) });
-                  } finally {
-                    setIsTrimming(false);
-                  }
-                }}
-                className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50"
-              >
-                {isTrimming ? "Trimming..." : "Save Trimmed Copy"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <VideoEditorModal
+          recording={trimTarget}
+          onClose={() => setTrimTarget(null)}
+          onExported={(saved) => {
+            setRecordings((prev) => [saved, ...prev]);
+            setSelectedForExport(saved);
+          }}
+          onNotice={(type, text) => setBanner({ type, text })}
+        />
       )}
 
       {/* In-App Custom Region Selector Overlay */}

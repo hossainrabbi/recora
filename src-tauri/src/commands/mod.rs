@@ -1,13 +1,14 @@
-use crate::audio::{enumerate_audio_devices, probe_audio_levels, AudioDeviceInfo, AudioLevels};
+﻿use crate::audio::{enumerate_audio_devices, probe_audio_levels, AudioDeviceInfo, AudioLevels};
 use crate::capture::{
     capture_source_preview, enumerate_monitors, enumerate_windows,
     set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
 };
 use crate::encoding::{
-    export_recording_gif, export_remove_silence, export_speed_video, export_vertical_shorts,
-    export_watermarked_video, export_zoom_focus_video, extract_audio_track, generate_subtitles_srt,
-    get_encoder_capabilities, run_export_job, trim_recording_lossless, EncoderCapabilities,
-    ExportProgressEvent, ExportRequest,
+    export_frame_image, export_recording_gif, export_remove_silence, export_speed_video,
+    export_timeline_edit, export_vertical_shorts, export_watermarked_video, export_zoom_focus_video,
+    extract_audio_track, generate_subtitles_srt, get_encoder_capabilities, merge_video_recordings,
+    probe_video_editor_info, run_export_job, trim_recording_lossless, EncoderCapabilities,
+    ExportProgressEvent, ExportRequest, TimelineEditProject, VideoEditorInfo,
 };
 use crate::recording::{RecordingCoordinator, RecordingStatus, StartRecordingConfig};
 use crate::storage::{
@@ -440,6 +441,212 @@ pub async fn trim_recording(
 }
 
 #[tauri::command]
+pub async fn pick_media_file(filter_kind: String) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let (title, filter) = if filter_kind.eq_ignore_ascii_case("srt") {
+            ("Select Subtitle File (.srt)", "Subtitle Files (*.srt)|*.srt|All Files (*.*)|*.*")
+        } else {
+            (
+                "Select Background Audio File",
+                "Audio Files (*.mp3;*.wav;*.m4a;*.aac;*.ogg)|*.mp3;*.wav;*.m4a;*.aac;*.ogg|All Files (*.*)|*.*",
+            )
+        };
+        let ps_script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $dlg = New-Object System.Windows.Forms.OpenFileDialog; \
+             $dlg.Title = '{}'; \
+             $dlg.Filter = '{}'; \
+             if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.FileName }}",
+            title, filter
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", &ps_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed opening file dialog: {}", e))?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(text))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = filter_kind;
+        Err("Native file picker dialog is currently supported on Windows only; paste the file path directly.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn probe_editor_video(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<VideoEditorInfo, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    if !src_path.is_file() {
+        return Err("Source recording file no longer exists on disk.".to_string());
+    }
+    tokio::task::spawn_blocking(move || probe_video_editor_info(&src_path))
+        .await
+        .map_err(|e| format!("Probe task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn export_editor_frame(
+    state: State<'_, AppState>,
+    id: String,
+    timestamp_seconds: f64,
+    format: String,
+) -> Result<String, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    if !src_path.is_file() {
+        return Err("Source recording file no longer exists on disk.".to_string());
+    }
+    let parent = src_path
+        .parent()
+        .ok_or_else(|| "Invalid source directory.".to_string())?;
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    let ext = if format.eq_ignore_ascii_case("jpg") || format.eq_ignore_ascii_case("jpeg") {
+        "jpg"
+    } else {
+        "png"
+    };
+    let stamp = chrono::Utc::now().format("%H%M%S");
+    let out_path = parent.join(format!("{}_frame_{}.{}", stem, stamp, ext));
+    let out_clone = out_path.clone();
+
+    tokio::task::spawn_blocking(move || export_frame_image(&src_path, timestamp_seconds, &out_clone))
+        .await
+        .map_err(|e| format!("Frame export task failed: {}", e))??;
+
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn export_edited_video(
+    state: State<'_, AppState>,
+    id: String,
+    project: TimelineEditProject,
+) -> Result<RecordingItem, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    if !src_path.is_file() {
+        return Err("Source recording file no longer exists on disk.".to_string());
+    }
+    let parent = src_path
+        .parent()
+        .ok_or_else(|| "Invalid source directory.".to_string())?;
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    let stamp = chrono::Utc::now().format("%H%M%S");
+    let new_filename = format!("{}_edited_{}.mp4", stem, stamp);
+    let out_path = parent.join(&new_filename);
+    let out_clone = out_path.clone();
+
+    let active_audio_count = project.audio_tracks.iter().filter(|t| !t.muted).count();
+    let keep_sep = project.keep_separate_tracks && active_audio_count > 1;
+
+    let (new_size, out_dur) = tokio::task::spawn_blocking(move || {
+        export_timeline_edit(&src_path, &out_clone, &project)
+    })
+    .await
+    .map_err(|e| format!("Timeline export task failed: {}", e))??;
+
+    let new_item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        duration_seconds: out_dur.max(0.1),
+        file_size_bytes: new_size,
+        container: "MP4".to_string(),
+        codec: "H.264".to_string(),
+        has_separate_audio_tracks: keep_sep,
+        has_system_audio: active_audio_count > 0,
+        has_mic_audio: active_audio_count > 1,
+        ..src
+    };
+
+    state.storage.add_recording(new_item.clone())?;
+    Ok(new_item)
+}
+
+
+#[tauri::command]
+pub async fn merge_recordings(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<RecordingItem, String> {
+    if ids.len() < 2 {
+        return Err("Select at least 2 recordings to merge.".to_string());
+    }
+    let items = state.storage.load_recordings();
+    let mut selected: Vec<RecordingItem> = Vec::new();
+    for id in &ids {
+        if let Some(item) = items.iter().find(|r| &r.id == id) {
+            selected.push(item.clone());
+        }
+    }
+    if selected.len() < 2 {
+        return Err("Could not find at least 2 selected recordings.".to_string());
+    }
+
+    let first = &selected[0];
+    let first_path = PathBuf::from(&first.file_path);
+    let parent = first_path
+        .parent()
+        .ok_or_else(|| "Invalid output directory.".to_string())?;
+    let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let new_filename = format!("Recora_Merged_{}.mp4", stamp);
+    let out_path = parent.join(&new_filename);
+    let out_clone = out_path.clone();
+    let paths: Vec<PathBuf> = selected.iter().map(|r| PathBuf::from(&r.file_path)).collect();
+    let total_dur: f64 = selected.iter().map(|r| r.duration_seconds).sum();
+
+    let new_size = tokio::task::spawn_blocking(move || merge_video_recordings(&paths, &out_clone))
+        .await
+        .map_err(|e| format!("Merge task failed: {}", e))??;
+
+    let new_item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        duration_seconds: (total_dur * 10.0).round() / 10.0,
+        file_size_bytes: new_size,
+        container: "MP4".to_string(),
+        codec: "H.264".to_string(),
+        source_name: format!("Merged ({} clips)", selected.len()),
+        ..first.clone()
+    };
+
+    state.storage.add_recording(new_item.clone())?;
+    Ok(new_item)
+}
+
+
+#[tauri::command]
 pub async fn extract_audio(
     state: State<'_, AppState>,
     id: String,
@@ -540,6 +747,7 @@ pub async fn export_zoom_focus(
     state.storage.add_recording(new_item.clone())?;
     Ok(new_item)
 }
+
 
 #[tauri::command]
 pub async fn generate_subtitles(
