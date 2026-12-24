@@ -65,6 +65,7 @@ pub fn run() {
             commands::export_edited_video,
             commands::merge_recordings,
             commands::pick_media_file,
+            commands::generate_tts_voiceover,
             commands::extract_audio,
             commands::export_gif,
             commands::export_zoom_focus,

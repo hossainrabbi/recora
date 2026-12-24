@@ -3,16 +3,26 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
+  EyeOff,
+  Film,
   FlipHorizontal,
   FlipVertical,
+  FolderOpen,
   Link2,
   Loader2,
+  Maximize2,
   Music,
+  Palette,
   Pause,
   Play,
+  Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
+  Save,
   Scissors,
   SkipBack,
   SkipForward,
@@ -21,18 +31,18 @@ import {
   Trash2,
   Type,
   Undo2,
-  Redo2,
   Unlink2,
   Volume2,
   VolumeX,
   X,
   ZoomIn,
   ZoomOut,
-  Film,
+  Snowflake,
+  ArrowLeftRight,
 } from "lucide-react";
 import { RecordingItem, formatDuration } from "../types";
 import { api } from "../api";
-import { CustomSlider, SegmentedControl, ToggleSwitch } from "./ui";
+import { CustomSlider, ToggleSwitch } from "./ui";
 
 interface EditorAudioStreamInfo {
   stream_index: number;
@@ -60,6 +70,30 @@ interface VideoClip {
   deleted: boolean;
   reverse?: boolean;
   freeze_duration?: number;
+}
+
+interface AudioTrackState {
+  stream_index: number;
+  title: string;
+  codec: string;
+  channels: number;
+  sample_rate: number;
+  waveform: number[];
+  muted: boolean;
+  volume: number;
+  noise_remove: boolean;
+  normalize: boolean;
+  remove_silence: boolean;
+  fade_in: number;
+  fade_out: number;
+  trim_start: number;
+  trim_end: number;
+  linked: boolean;
+  voice_fx?: string;
+  eq_low_db?: number;
+  eq_mid_db?: number;
+  eq_high_db?: number;
+  limiter_enabled?: boolean;
 }
 
 interface BlurRegion {
@@ -92,35 +126,26 @@ interface ZoomKeyframe {
   y_pct: number;
 }
 
-interface AudioTrackState {
-  stream_index: number;
-  title: string;
-  codec: string;
-  channels: number;
-  sample_rate: number;
-  waveform: number[];
-  muted: boolean;
-  volume: number;
-  noise_remove: boolean;
-  normalize: boolean;
-  remove_silence: boolean;
-  fade_in: number;
-  fade_out: number;
-  trim_start: number;
-  trim_end: number;
-  linked: boolean;
-}
+type LeftTab = "media" | "audio" | "text" | "effects" | "filters";
+type Selection =
+  | { kind: "clip"; id: string }
+  | { kind: "audio"; idx: number }
+  | { kind: "text"; id: string }
+  | { kind: "blur"; id: string }
+  | { kind: "zoom"; id: string }
+  | null;
 
 interface Props {
   recording: RecordingItem;
+  allRecordings?: RecordingItem[];
+  onSwitchRecording?: (rec: RecordingItem) => void;
   onClose: () => void;
   onExported: (newItem: RecordingItem) => void;
   onNotice: (type: "success" | "error" | "info", text: string) => void;
 }
 
-type InspectorTab = "video" | "audio" | "overlay" | "export";
-
-const makeClipId = () => `c_${Math.random().toString(36).slice(2, 9)}`;
+const makeId = (p = "i") => `${p}_${Math.random().toString(36).slice(2, 9)}`;
+const EDITOR_PROBE_CACHE = new Map<string, VideoEditorInfo>();
 
 function formatTimecode(sec: number): string {
   const s = Math.max(0, sec);
@@ -128,6 +153,25 @@ function formatTimecode(sec: number): string {
   const rem = s - mins * 60;
   return `${String(mins).padStart(2, "0")}:${rem.toFixed(1).padStart(4, "0")}`;
 }
+
+const FILTER_PRESETS = [
+  { name: "Natural", brightness: 0, contrast: 1, saturation: 1, gamma: 1, temperature: 0, tint: 0, hueDeg: 0, shadowsWarm: 0, highlightsWarm: 0, swatch: "from-zinc-600 to-zinc-800" },
+  { name: "Teal & Orange", brightness: -0.02, contrast: 1.18, saturation: 1.25, gamma: 0.96, temperature: 0.25, tint: 0, shadowsWarm: -0.6, highlightsWarm: 0.55, swatch: "from-cyan-700 to-orange-600" },
+  { name: "Golden Hour", brightness: 0.05, contrast: 1.08, saturation: 1.25, gamma: 1.08, temperature: 0.45, tint: 0.08, shadowsWarm: 0.15, highlightsWarm: 0.5, swatch: "from-amber-500 to-orange-800" },
+  { name: "Moody Dark", brightness: -0.08, contrast: 1.28, saturation: 0.8, gamma: 0.88, temperature: -0.2, tint: 0, shadowsWarm: -0.35, highlightsWarm: 0, swatch: "from-slate-800 to-zinc-950" },
+  { name: "Cyber Neon", brightness: 0.02, contrast: 1.25, saturation: 1.55, gamma: 1.0, temperature: -0.35, tint: 0.45, shadowsWarm: -0.5, highlightsWarm: 0.3, swatch: "from-fuchsia-600 to-cyan-500" },
+  { name: "Crisp Studio", brightness: 0.04, contrast: 1.14, saturation: 1.08, gamma: 1.02, temperature: 0.05, tint: 0, shadowsWarm: 0, highlightsWarm: 0.1, swatch: "from-sky-400 to-slate-700" },
+  { name: "Film Matte", brightness: 0.07, contrast: 0.86, saturation: 0.88, gamma: 1.12, temperature: 0.1, tint: 0.05, shadowsWarm: 0.1, highlightsWarm: 0.1, swatch: "from-stone-400 to-stone-700" },
+  { name: "Noir B&W", brightness: 0.02, contrast: 1.32, saturation: 0, gamma: 0.95, temperature: 0, tint: 0, shadowsWarm: 0, highlightsWarm: 0, swatch: "from-zinc-200 to-zinc-950" },
+];
+
+const TEXT_TEMPLATES = [
+  { label: "Default Title", text: "Your Title Here", y_pct: 0.5, font_size: 36, dur: 3 },
+  { label: "Lower Third", text: "Name • Subtitle", y_pct: 0.84, font_size: 24, dur: 4 },
+  { label: "Top Banner", text: "IMPORTANT STEP", y_pct: 0.14, font_size: 24, dur: 3.5 },
+  { label: "Caption", text: "Type caption text...", y_pct: 0.9, font_size: 22, dur: 4 },
+  { label: "CTA Badge", text: "Subscribe & Like!", y_pct: 0.82, font_size: 26, dur: 3 },
+];
 
 const LabeledSlider: React.FC<{
   label: string;
@@ -141,7 +185,7 @@ const LabeledSlider: React.FC<{
   <div className="space-y-1">
     <div className="flex items-center justify-between text-[11px]">
       <span className="text-zinc-300">{label}</span>
-      <span className="font-mono text-zinc-400">{formatValue(value)}</span>
+      <span className="font-mono text-zinc-400 tabular-nums">{formatValue(value)}</span>
     </div>
     <CustomSlider value={value} min={min} max={max} step={step} onChange={onChange} />
   </div>
@@ -149,184 +193,183 @@ const LabeledSlider: React.FC<{
 
 export const VideoEditorModal: React.FC<Props> = ({
   recording,
+  allRecordings = [],
+  onSwitchRecording,
   onClose,
   onExported,
   onNotice,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
-  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewBoxRef = useRef<HTMLDivElement | null>(null);
+  const timelineLaneRef = useRef<HTMLDivElement | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [info, setInfo] = useState<VideoEditorInfo | null>(null);
-  const [duration, setDuration] = useState<number>(Math.max(0.5, recording.duration_seconds));
+  const [duration, setDuration] = useState(Math.max(0.5, recording.duration_seconds));
 
+  // Core timeline data
   const [clips, setClips] = useState<VideoClip[]>([
-    { id: makeClipId(), start: 0, end: Math.max(0.5, recording.duration_seconds), speed: 1, deleted: false },
+    { id: makeId("c"), start: 0, end: Math.max(0.5, recording.duration_seconds), speed: 1, deleted: false },
   ]);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [audioTracks, setAudioTracks] = useState<AudioTrackState[]>([]);
-  const [selectedAudioIdx, setSelectedAudioIdx] = useState<number>(0);
+  const [timedTexts, setTimedTexts] = useState<TimedTextItem[]>([]);
+  const [blurRegions, setBlurRegions] = useState<BlurRegion[]>([]);
+  const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
 
   // Undo / Redo history for clips
   const [history, setHistory] = useState<VideoClip[][]>([]);
   const [future, setFuture] = useState<VideoClip[][]>([]);
 
-  // Playback & timeline
+  // UI state
+  const [leftTab, setLeftTab] = useState<LeftTab>("media");
+  const [selection, setSelection] = useState<Selection>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [zoom, setZoom] = useState(1);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("video");
 
-  // Video FX
-  const [globalSpeed, setGlobalSpeed] = useState<number>(1);
-  const [cropAspect, setCropAspect] = useState<string>("original");
-  const [rotation, setRotation] = useState<number>(0);
+  // Global FX & Audio
+  const [globalSpeed, setGlobalSpeed] = useState(1);
+  const [cropAspect, setCropAspect] = useState("original");
+  const [rotation, setRotation] = useState(0);
   const [flipH, setFlipH] = useState(false);
   const [flipV, setFlipV] = useState(false);
-  const [brightness, setBrightness] = useState<number>(0);
-  const [contrast, setContrast] = useState<number>(1);
-  const [saturation, setSaturation] = useState<number>(1);
-  const [watermarkText, setWatermarkText] = useState<string>("");
-  const [watermarkPos, setWatermarkPos] = useState<string>("bottom-right");
-  const [keepSeparateTracks, setKeepSeparateTracks] = useState<boolean>(true);
-  const [blurRegions, setBlurRegions] = useState<BlurRegion[]>([]);
-  const [timedTexts, setTimedTexts] = useState<TimedTextItem[]>([]);
-  const [zoomKeyframes, setZoomKeyframes] = useState<ZoomKeyframe[]>([]);
-  const [srtPath, setSrtPath] = useState<string>("");
-  const [extraAudioPath, setExtraAudioPath] = useState<string>("");
-  const [extraAudioVolume, setExtraAudioVolume] = useState<number>(0.35);
-  const [autoDucking, setAutoDucking] = useState<boolean>(false);
-  const [dragOverlay, setDragOverlay] = useState<
-    | { kind: "blur"; id: string; startX: number; startY: number; origX: number; origY: number }
-    | { kind: "blur-resize"; id: string; startX: number; startY: number; origW: number; origH: number }
-    | { kind: "text"; id: string; startX: number; startY: number; origX: number; origY: number }
-    | null
-  >(null);
-  const previewBoxRef = useRef<HTMLDivElement | null>(null);
-  const draftStorageKey = `recora_editor_draft_${recording.id}`;
-
-  useEffect(() => {
-    if (!dragOverlay) return;
-    const onMove = (e: MouseEvent) => {
-      const box = previewBoxRef.current?.getBoundingClientRect();
-      if (!box || box.width === 0 || box.height === 0) return;
-      const dx = (e.clientX - dragOverlay.startX) / box.width;
-      const dy = (e.clientY - dragOverlay.startY) / box.height;
-      if (dragOverlay.kind === "blur") {
-        setBlurRegions((prev) =>
-          prev.map((b) =>
-            b.id === dragOverlay.id
-              ? {
-                  ...b,
-                  x_pct: Math.max(0, Math.min(1 - b.w_pct, dragOverlay.origX + dx)),
-                  y_pct: Math.max(0, Math.min(1 - b.h_pct, dragOverlay.origY + dy)),
-                }
-              : b
-          )
-        );
-      } else if (dragOverlay.kind === "blur-resize") {
-        setBlurRegions((prev) =>
-          prev.map((b) =>
-            b.id === dragOverlay.id
-              ? {
-                  ...b,
-                  w_pct: Math.max(0.06, Math.min(1 - b.x_pct, dragOverlay.origW + dx)),
-                  h_pct: Math.max(0.05, Math.min(1 - b.y_pct, dragOverlay.origH + dy)),
-                }
-              : b
-          )
-        );
-      } else {
-        setTimedTexts((prev) =>
-          prev.map((t) =>
-            t.id === dragOverlay.id
-              ? {
-                  ...t,
-                  x_pct: Math.max(0.05, Math.min(0.95, dragOverlay.origX + dx)),
-                  y_pct: Math.max(0.05, Math.min(0.95, dragOverlay.origY + dy)),
-                }
-              : t
-          )
-        );
-      }
-    };
-    const onUp = () => setDragOverlay(null);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [dragOverlay]);
+  const [brightness, setBrightness] = useState(0);
+  const [contrast, setContrast] = useState(1);
+  const [saturation, setSaturation] = useState(1);
+  const [watermarkText, setWatermarkText] = useState("");
+  const [watermarkPos, setWatermarkPos] = useState("bottom-right");
+  const [srtPath, setSrtPath] = useState("");
+  const [extraAudioPath, setExtraAudioPath] = useState("");
+  const [extraAudioVolume, setExtraAudioVolume] = useState(0.35);
+  const [autoDucking, setAutoDucking] = useState(false);
+  const [ttsText, setTtsText] = useState("");
+  const [ttsRate, setTtsRate] = useState(0);
+  const [generatingTts, setGeneratingTts] = useState(false);
+  const [keepSeparateTracks, setKeepSeparateTracks] = useState(true);
+  const [videoFadeIn, setVideoFadeIn] = useState(0);
+  const [videoFadeOut, setVideoFadeOut] = useState(0);
+  const [vignette, setVignette] = useState(false);
+  const [sharpen, setSharpen] = useState(false);
+  const [filmGrain, setFilmGrain] = useState(false);
+  const [chromaKeyEnabled, setChromaKeyEnabled] = useState(false);
+  const [chromaKeyColor, setChromaKeyColor] = useState("#00ff00");
+  const [chromaKeySim, setChromaKeySim] = useState(0.18);
+  const [transitionStyle, setTransitionStyle] = useState("none");
+  const [overlayImgPath, setOverlayImgPath] = useState("");
+  const [overlayImgPos, setOverlayImgPos] = useState("top-right");
+  const [overlayImgScale, setOverlayImgScale] = useState(0.18);
+  const [gamma, setGamma] = useState(1.0);
+  const [temperature, setTemperature] = useState(0.0);
+  const [tint, setTint] = useState(0.0);
+  const [hueDeg, setHueDeg] = useState(0);
+  const [shadowsWarm, setShadowsWarm] = useState(0);
+  const [highlightsWarm, setHighlightsWarm] = useState(0);
+  const [lutCubePath, setLutCubePath] = useState("");
+  const [exportCrf, setExportCrf] = useState(20);
+  const [markIn, setMarkIn] = useState<number | null>(null);
+  const [markOut, setMarkOut] = useState<number | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
 
   // Action states
   const [exporting, setExporting] = useState(false);
   const [exportElapsed, setExportElapsed] = useState(0);
   const [capturingFrame, setCapturingFrame] = useState(false);
-
-  // Sync live volume/mute preview with audio tracks
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v || audioTracks.length === 0) return;
-    const allMuted = audioTracks.every((t) => t.muted);
-    v.muted = allMuted;
-    const active = audioTracks[selectedAudioIdx] || audioTracks.find((t) => !t.muted);
-    if (active) {
-      v.volume = Math.max(0, Math.min(1, active.volume));
-    }
-  }, [audioTracks, selectedAudioIdx]);
-
-  // Track elapsed render time while exporting
-  useEffect(() => {
-    if (!exporting) {
-      setExportElapsed(0);
-      return;
-    }
-    const id = window.setInterval(() => setExportElapsed((s) => s + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [exporting]);
   const [extractingTrack, setExtractingTrack] = useState<number | null>(null);
-  const [draggingPlayhead, setDraggingPlayhead] = useState(false);
+  const [mergingId, setMergingId] = useState<string | null>(null);
+
+  // Dragging states
+  const [scrubbing, setScrubbing] = useState(false);
+  const [previewDrag, setPreviewDrag] = useState<
+    | { kind: "blur"; id: string; startX: number; startY: number; origX: number; origY: number }
+    | { kind: "blur-resize"; id: string; startX: number; startY: number; origW: number; origH: number }
+    | { kind: "text"; id: string; startX: number; startY: number; origX: number; origY: number }
+    | null
+  >(null);
+  const [tlDrag, setTlDrag] = useState<
+    | {
+        kind: "clip-start" | "clip-end" | "text-move" | "text-start" | "text-end" | "blur-move" | "blur-start" | "blur-end" | "zoom-move" | "zoom-start" | "zoom-end" | "audio-start" | "audio-end";
+        id: string;
+        startX: number;
+        origStart: number;
+        origEnd: number;
+      }
+    | null
+  >(null);
 
   const videoSrc = useMemo(() => convertFileSrc(recording.file_path), [recording.file_path]);
+  const bgAudioSrc = useMemo(
+    () => (extraAudioPath.trim() ? convertFileSrc(extraAudioPath.trim()) : ""),
+    [extraAudioPath]
+  );
+  const draftKey = `recora_editor_draft_${recording.id}`;
 
-  // Load metadata, filmstrip & waveforms
+  // Sync live background music playback with main video player
+  useEffect(() => {
+    const bg = bgAudioRef.current;
+    if (!bg || !bgAudioSrc) return;
+    bg.volume = Math.max(0, Math.min(1, extraAudioVolume));
+    if (isPlaying) {
+      if (Math.abs(bg.currentTime - currentTime) > 0.85) {
+        try {
+          bg.currentTime = currentTime % Math.max(1, bg.duration || 1);
+        } catch (_) {}
+      }
+      if (bg.paused) bg.play().catch(() => {});
+    } else if (!bg.paused) {
+      bg.pause();
+    }
+  }, [isPlaying, bgAudioSrc, extraAudioVolume, currentTime]);
+
+  // Load filmstrip, metadata & waveforms (cached for instant reopen, non-blocking)
   useEffect(() => {
     let active = true;
+    const applyInfo = (res: VideoEditorInfo) => {
+      const dur = Math.max(0.5, res.duration_seconds || recording.duration_seconds);
+      setInfo(res);
+      setDuration(dur);
+      setClips((prev) =>
+        prev.length === 1 && prev[0].start === 0 && !prev[0].deleted
+          ? [{ ...prev[0], end: dur }]
+          : prev
+      );
+      setAudioTracks(
+        res.audio_streams.map((s) => ({
+          ...s,
+          muted: false,
+          volume: 1,
+          noise_remove: s.title.toLowerCase().includes("mic"),
+          normalize: false,
+          remove_silence: false,
+          fade_in: 0,
+          fade_out: 0,
+          trim_start: 0,
+          trim_end: dur,
+          linked: true,
+        }))
+      );
+    };
+
+    const cached = EDITOR_PROBE_CACHE.get(recording.id);
+    if (cached) {
+      applyInfo(cached);
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
     setLoading(true);
     invoke<VideoEditorInfo>("probe_editor_video", { id: recording.id })
       .then((res) => {
         if (!active) return;
-        const dur = Math.max(0.5, res.duration_seconds || recording.duration_seconds);
-        setInfo(res);
-        setDuration(dur);
-        const firstId = makeClipId();
-        setClips([{ id: firstId, start: 0, end: dur, speed: 1, deleted: false }]);
-        setSelectedClipId(firstId);
-        setAudioTracks(
-          res.audio_streams.map((s) => ({
-            ...s,
-            muted: false,
-            volume: 1,
-            noise_remove: s.title.toLowerCase().includes("mic"),
-            normalize: false,
-            remove_silence: false,
-            fade_in: 0,
-            fade_out: 0,
-            trim_start: 0,
-            trim_end: dur,
-            linked: true,
-          }))
-        );
+        EDITOR_PROBE_CACHE.set(recording.id, res);
+        applyInfo(res);
       })
       .catch((err) => {
         if (!active) return;
-        onNotice("error", `Failed loading editor data: ${String(err)}`);
-        const dur = Math.max(0.5, recording.duration_seconds);
-        const firstId = makeClipId();
-        setClips([{ id: firstId, start: 0, end: dur, speed: 1, deleted: false }]);
-        setSelectedClipId(firstId);
+        onNotice("error", `Failed loading editor: ${String(err)}`);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -336,46 +379,30 @@ export const VideoEditorModal: React.FC<Props> = ({
     };
   }, [recording.id, recording.duration_seconds, onNotice]);
 
-  const pushClipsWithHistory = useCallback((next: VideoClip[]) => {
-    setClips((prev) => {
-      setHistory((h) => [...h.slice(-24), prev]);
-      setFuture([]);
-      return next;
-    });
-  }, []);
+  // Live audio volume/mute preview sync
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || audioTracks.length === 0) return;
+    const allMuted = audioTracks.every((t) => t.muted);
+    v.muted = allMuted;
+    const selTrack =
+      selection?.kind === "audio"
+        ? audioTracks[selection.idx]
+        : audioTracks.find((t) => !t.muted);
+    if (selTrack) {
+      v.volume = Math.max(0, Math.min(1, selTrack.volume));
+    }
+  }, [audioTracks, selection]);
 
-  const handleUndo = useCallback(() => {
-    setHistory((h) => {
-      if (h.length === 0) return h;
-      const previous = h[h.length - 1];
-      setClips((cur) => {
-        setFuture((f) => [cur, ...f.slice(0, 24)]);
-        return previous;
-      });
-      return h.slice(0, -1);
-    });
-  }, []);
-
-  const handleRedo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0) return f;
-      const next = f[0];
-      setClips((cur) => {
-        setHistory((h) => [...h.slice(-24), cur]);
-        return next;
-      });
-      return f.slice(1);
-    });
-  }, []);
-
-  const allLinked = audioTracks.length === 0 || audioTracks.every((t) => t.linked);
-
-  const toggleAllLinked = useCallback(() => {
-    setAudioTracks((tracks) => {
-      const target = !tracks.every((t) => t.linked);
-      return tracks.map((t) => ({ ...t, linked: target }));
-    });
-  }, []);
+  // Export elapsed timer
+  useEffect(() => {
+    if (!exporting) {
+      setExportElapsed(0);
+      return;
+    }
+    const id = window.setInterval(() => setExportElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [exporting]);
 
   const seekTo = useCallback(
     (t: number) => {
@@ -400,49 +427,98 @@ export const VideoEditorModal: React.FC<Props> = ({
     }
   }, []);
 
-  const handleSplitAtPlayhead = useCallback(() => {
+  const pushClips = useCallback((next: VideoClip[]) => {
+    setClips((prev) => {
+      setHistory((h) => [...h.slice(-30), prev]);
+      setFuture([]);
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setHistory((h) => {
+      if (h.length === 0) return h;
+      const prev = h[h.length - 1];
+      setClips((cur) => {
+        setFuture((f) => [cur, ...f.slice(0, 30)]);
+        return prev;
+      });
+      return h.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setFuture((f) => {
+      if (f.length === 0) return f;
+      const next = f[0];
+      setClips((cur) => {
+        setHistory((h) => [...h.slice(-30), cur]);
+        return next;
+      });
+      return f.slice(1);
+    });
+  }, []);
+
+  const handleSplit = useCallback(() => {
     const t = currentTime;
-    const idx = clips.findIndex((c) => !c.deleted && t > c.start + 0.15 && t < c.end - 0.15);
+    const idx = clips.findIndex((c) => !c.deleted && t > c.start + 0.1 && t < c.end - 0.1);
     if (idx === -1) {
-      onNotice("info", "Move the playhead inside a clip to split it.");
+      onNotice("info", "Click inside a video clip on the timeline to place the playhead, then click Split (S).");
       return;
     }
     const target = clips[idx];
     const left: VideoClip = { ...target, end: Number(t.toFixed(2)) };
     const right: VideoClip = {
-      id: makeClipId(),
+      id: makeId("c"),
       start: Number(t.toFixed(2)),
       end: target.end,
       speed: target.speed,
       deleted: false,
+      reverse: target.reverse,
     };
     const next = [...clips.slice(0, idx), left, right, ...clips.slice(idx + 1)];
-    pushClipsWithHistory(next);
-    setSelectedClipId(right.id);
-    onNotice("info", `Split clip at ${formatTimecode(t)}`);
-  }, [clips, currentTime, onNotice, pushClipsWithHistory]);
+    pushClips(next);
+    setSelection({ kind: "clip", id: right.id });
+  }, [clips, currentTime, onNotice, pushClips]);
 
   const handleDeleteSelected = useCallback(() => {
-    const targetId =
-      selectedClipId ||
-      clips.find((c) => !c.deleted && currentTime >= c.start && currentTime <= c.end)?.id;
-    if (!targetId) return;
-    const activeCount = clips.filter((c) => !c.deleted).length;
-    const target = clips.find((c) => c.id === targetId);
-    if (!target) return;
-    if (!target.deleted && activeCount <= 1) {
-      onNotice("error", "Cannot delete the last remaining clip on the timeline.");
+    if (!selection) {
+      const under = clips.find((c) => !c.deleted && currentTime >= c.start && currentTime <= c.end);
+      if (!under) return;
+      if (clips.filter((c) => !c.deleted).length <= 1) {
+        onNotice("error", "Cannot delete the last remaining clip.");
+        return;
+      }
+      pushClips(clips.map((c) => (c.id === under.id ? { ...c, deleted: true } : c)));
       return;
     }
-    const next = clips.map((c) => (c.id === targetId ? { ...c, deleted: !c.deleted } : c));
-    pushClipsWithHistory(next);
-  }, [clips, currentTime, onNotice, pushClipsWithHistory, selectedClipId]);
+    if (selection.kind === "clip") {
+      const target = clips.find((c) => c.id === selection.id);
+      if (!target) return;
+      if (!target.deleted && clips.filter((c) => !c.deleted).length <= 1) {
+        onNotice("error", "Cannot delete the last remaining clip.");
+        return;
+      }
+      pushClips(clips.map((c) => (c.id === selection.id ? { ...c, deleted: !c.deleted } : c)));
+    } else if (selection.kind === "text") {
+      setTimedTexts((p) => p.filter((x) => x.id !== selection.id));
+      setSelection(null);
+    } else if (selection.kind === "blur") {
+      setBlurRegions((p) => p.filter((x) => x.id !== selection.id));
+      setSelection(null);
+    } else if (selection.kind === "zoom") {
+      setZoomKeyframes((p) => p.filter((x) => x.id !== selection.id));
+      setSelection(null);
+    }
+  }, [selection, clips, currentTime, onNotice, pushClips]);
 
-  const handleRestoreAll = useCallback(() => {
-    if (!clips.some((c) => c.deleted)) return;
-    pushClipsWithHistory(clips.map((c) => ({ ...c, deleted: false })));
-    onNotice("info", "Restored all deleted clips.");
-  }, [clips, onNotice, pushClipsWithHistory]);
+  const allLinked = audioTracks.length === 0 || audioTracks.every((t) => t.linked);
+  const toggleAllLinked = () => {
+    setAudioTracks((tracks) => {
+      const next = !tracks.every((t) => t.linked);
+      return tracks.map((t) => ({ ...t, linked: next }));
+    });
+  };
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -456,7 +532,7 @@ export const VideoEditorModal: React.FC<Props> = ({
         togglePlay();
       } else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        handleSplitAtPlayhead();
+        handleSplit();
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         handleDeleteSelected();
@@ -467,63 +543,50 @@ export const VideoEditorModal: React.FC<Props> = ({
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         handleRedo();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        seekTo(currentTime - 0.1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        seekTo(currentTime + 0.1);
+      } else if (e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setAudioTracks((p) => {
+          const allMuted = p.every((t) => t.muted);
+          return p.map((t) => ({ ...t, muted: !allMuted }));
+        });
+      } else if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setZoom(1);
+      } else if (e.key === "[") {
+        e.preventDefault();
+        const prevCut = [...clips].reverse().find((c) => c.start < currentTime - 0.15);
+        seekTo(prevCut ? prevCut.start : 0);
+      } else if (e.key === "]") {
+        e.preventDefault();
+        const nextCut = clips.find((c) => c.start > currentTime + 0.15);
+        if (nextCut) seekTo(nextCut.start);
+      } else if (e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        setMarkIn(Number(currentTime.toFixed(2)));
+        onNotice("info", `Work area IN set at ${formatTimecode(currentTime)}`);
+      } else if (e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        setMarkOut(Number(currentTime.toFixed(2)));
+        onNotice("info", `Work area OUT set at ${formatTimecode(currentTime)}`);
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exporting, onClose, togglePlay, handleSplitAtPlayhead, handleDeleteSelected, handleUndo, handleRedo]);
+  }, [exporting, onClose, togglePlay, handleSplit, handleDeleteSelected, handleUndo, handleRedo, seekTo, currentTime]);
 
-  // Live skip over deleted clips during preview playback
-  const handleTimeUpdate = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    const t = v.currentTime;
-    const curClip = clips.find((c) => t >= c.start && t < c.end);
-    if (curClip?.deleted) {
-      const nextActive = clips.find((c) => !c.deleted && c.start >= curClip.end - 0.01);
-      if (nextActive) {
-        v.currentTime = nextActive.start;
-        setCurrentTime(nextActive.start);
-        return;
-      } else {
-        v.pause();
-        setIsPlaying(false);
-      }
-    }
-    const desiredRate = Math.max(0.5, Math.min(2.0, (curClip?.speed ?? 1) * globalSpeed));
-    if (Math.abs(v.playbackRate - desiredRate) > 0.02) {
-      v.playbackRate = desiredRate;
-    }
-    setCurrentTime(t);
-  };
-
-  // Sync live video CSS preview transform & color filters
-  const previewTransform = useMemo(() => {
-    const parts: string[] = [];
-    if (rotation !== 0) parts.push(`rotate(${rotation}deg)`);
-    if (flipH) parts.push("scaleX(-1)");
-    if (flipV) parts.push("scaleY(-1)");
-    return parts.join(" ");
-  }, [rotation, flipH, flipV]);
-
-  const previewFilter = useMemo(() => {
-    const b = 1 + brightness;
-    return `brightness(${b.toFixed(2)}) contrast(${contrast.toFixed(2)}) saturate(${saturation.toFixed(2)})`;
-  }, [brightness, contrast, saturation]);
-
-  const outputDuration = useMemo(() => {
-    return clips
-      .filter((c) => !c.deleted)
-      .reduce((acc, c) => acc + (c.end - c.start) / (c.speed * globalSpeed), 0);
-  }, [clips, globalSpeed]);
-
-  const selectedClip = clips.find((c) => c.id === selectedClipId) || null;
-  const activeAudioTrack = audioTracks[selectedAudioIdx] || null;
-  const deletedCount = clips.filter((c) => c.deleted).length;
-
-  const updateTimeFromClientX = useCallback(
+  // Scrubbing playhead across ruler & tracks
+  const updatePlayheadFromClientX = useCallback(
     (clientX: number) => {
-      const el = rulerRef.current;
+      const el = timelineLaneRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -533,44 +596,320 @@ export const VideoEditorModal: React.FC<Props> = ({
   );
 
   useEffect(() => {
-    if (!draggingPlayhead) return;
-    const onMove = (e: MouseEvent) => updateTimeFromClientX(e.clientX);
-    const onUp = () => setDraggingPlayhead(false);
+    if (!scrubbing) return;
+    const onMove = (e: MouseEvent) => updatePlayheadFromClientX(e.clientX);
+    const onUp = () => setScrubbing(false);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [draggingPlayhead, updateTimeFromClientX]);
+  }, [scrubbing, updatePlayheadFromClientX]);
 
-  const handleExportFrame = async (format: "png" | "jpg") => {
+  // Preview Canvas Dragging (Blur move/resize + Text move)
+  useEffect(() => {
+    if (!previewDrag) return;
+    const onMove = (e: MouseEvent) => {
+      const box = previewBoxRef.current?.getBoundingClientRect();
+      if (!box || box.width === 0 || box.height === 0) return;
+      const dx = (e.clientX - previewDrag.startX) / box.width;
+      const dy = (e.clientY - previewDrag.startY) / box.height;
+      if (previewDrag.kind === "blur") {
+        setBlurRegions((prev) =>
+          prev.map((b) =>
+            b.id === previewDrag.id
+              ? {
+                  ...b,
+                  x_pct: Math.max(0, Math.min(1 - b.w_pct, previewDrag.origX + dx)),
+                  y_pct: Math.max(0, Math.min(1 - b.h_pct, previewDrag.origY + dy)),
+                }
+              : b
+          )
+        );
+      } else if (previewDrag.kind === "blur-resize") {
+        setBlurRegions((prev) =>
+          prev.map((b) =>
+            b.id === previewDrag.id
+              ? {
+                  ...b,
+                  w_pct: Math.max(0.06, Math.min(1 - b.x_pct, previewDrag.origW + dx)),
+                  h_pct: Math.max(0.05, Math.min(1 - b.y_pct, previewDrag.origH + dy)),
+                }
+              : b
+          )
+        );
+      } else {
+        setTimedTexts((prev) =>
+          prev.map((t) =>
+            t.id === previewDrag.id
+              ? {
+                  ...t,
+                  x_pct: Math.max(0.05, Math.min(0.95, previewDrag.origX + dx)),
+                  y_pct: Math.max(0.05, Math.min(0.95, previewDrag.origY + dy)),
+                }
+              : t
+          )
+        );
+      }
+    };
+    const onUp = () => setPreviewDrag(null);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [previewDrag]);
+
+  // Timeline block dragging (Move & Edge Trim)
+  useEffect(() => {
+    if (!tlDrag) return;
+    const onMove = (e: MouseEvent) => {
+      const el = timelineLaneRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const dt = ((e.clientX - tlDrag.startX) / rect.width) * duration;
+      const minDur = 0.25;
+
+      if (tlDrag.kind === "clip-start" || tlDrag.kind === "clip-end") {
+        setClips((prev) =>
+          prev.map((c) => {
+            if (c.id !== tlDrag.id) return c;
+            if (tlDrag.kind === "clip-start") {
+              const ns = Math.max(0, Math.min(c.end - minDur, tlDrag.origStart + dt));
+              return { ...c, start: Number(ns.toFixed(2)) };
+            }
+            const ne = Math.min(duration, Math.max(c.start + minDur, tlDrag.origEnd + dt));
+            return { ...c, end: Number(ne.toFixed(2)) };
+          })
+        );
+      } else if (tlDrag.kind === "audio-start" || tlDrag.kind === "audio-end") {
+        const idx = Number(tlDrag.id);
+        setAudioTracks((prev) =>
+          prev.map((t, i) => {
+            if (i !== idx) return t;
+            if (tlDrag.kind === "audio-start") {
+              return { ...t, trim_start: Number(Math.max(0, Math.min(t.trim_end - minDur, tlDrag.origStart + dt)).toFixed(2)) };
+            }
+            return { ...t, trim_end: Number(Math.min(duration, Math.max(t.trim_start + minDur, tlDrag.origEnd + dt)).toFixed(2)) };
+          })
+        );
+      } else if (tlDrag.kind.startsWith("text-")) {
+        setTimedTexts((prev) =>
+          prev.map((t) => {
+            if (t.id !== tlDrag.id) return t;
+            const len = tlDrag.origEnd - tlDrag.origStart;
+            if (tlDrag.kind === "text-move") {
+              const ns = Math.max(0, Math.min(duration - len, tlDrag.origStart + dt));
+              return { ...t, start: Number(ns.toFixed(2)), end: Number((ns + len).toFixed(2)) };
+            }
+            if (tlDrag.kind === "text-start") {
+              return { ...t, start: Number(Math.max(0, Math.min(t.end - minDur, tlDrag.origStart + dt)).toFixed(2)) };
+            }
+            return { ...t, end: Number(Math.min(duration, Math.max(t.start + minDur, tlDrag.origEnd + dt)).toFixed(2)) };
+          })
+        );
+      } else if (tlDrag.kind.startsWith("blur-")) {
+        setBlurRegions((prev) =>
+          prev.map((b) => {
+            if (b.id !== tlDrag.id) return b;
+            const len = tlDrag.origEnd - tlDrag.origStart;
+            if (tlDrag.kind === "blur-move") {
+              const ns = Math.max(0, Math.min(duration - len, tlDrag.origStart + dt));
+              return { ...b, start: Number(ns.toFixed(2)), end: Number((ns + len).toFixed(2)) };
+            }
+            if (tlDrag.kind === "blur-start") {
+              return { ...b, start: Number(Math.max(0, Math.min(b.end - minDur, tlDrag.origStart + dt)).toFixed(2)) };
+            }
+            return { ...b, end: Number(Math.min(duration, Math.max(b.start + minDur, tlDrag.origEnd + dt)).toFixed(2)) };
+          })
+        );
+      } else if (tlDrag.kind.startsWith("zoom-")) {
+        setZoomKeyframes((prev) =>
+          prev.map((z) => {
+            if (z.id !== tlDrag.id) return z;
+            const len = tlDrag.origEnd - tlDrag.origStart;
+            if (tlDrag.kind === "zoom-move") {
+              const ns = Math.max(0, Math.min(duration - len, tlDrag.origStart + dt));
+              return { ...z, start: Number(ns.toFixed(2)), end: Number((ns + len).toFixed(2)) };
+            }
+            if (tlDrag.kind === "zoom-start") {
+              return { ...z, start: Number(Math.max(0, Math.min(z.end - minDur, tlDrag.origStart + dt)).toFixed(2)) };
+            }
+            return { ...z, end: Number(Math.min(duration, Math.max(z.start + minDur, tlDrag.origEnd + dt)).toFixed(2)) };
+          })
+        );
+      }
+    };
+    const onUp = () => setTlDrag(null);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [tlDrag, duration]);
+
+  // Add elements straight onto timeline at playhead
+  const addTextTemplate = (tpl: (typeof TEXT_TEMPLATES)[number]) => {
+    const id = makeId("t");
+    const end = Math.min(duration, Number((currentTime + tpl.dur).toFixed(2)));
+    setTimedTexts((p) => [
+      ...p,
+      { id, text: tpl.text, x_pct: 0.5, y_pct: tpl.y_pct, start: Number(currentTime.toFixed(2)), end: Math.max(currentTime + 0.5, end), font_size: tpl.font_size },
+    ]);
+    setSelection({ kind: "text", id });
+  };
+
+  const addBlurBox = () => {
+    const id = makeId("b");
+    const end = Math.min(duration, Number((currentTime + 4).toFixed(2)));
+    setBlurRegions((p) => [
+      ...p,
+      { id, x_pct: 0.35, y_pct: 0.35, w_pct: 0.28, h_pct: 0.16, start: Number(currentTime.toFixed(2)), end: Math.max(currentTime + 0.5, end), strength: 18 },
+    ]);
+    setSelection({ kind: "blur", id });
+  };
+
+  const addZoomKeyframe = (scale = 1.5) => {
+    const id = makeId("z");
+    const end = Math.min(duration, Number((currentTime + 3).toFixed(2)));
+    setZoomKeyframes((p) => [
+      ...p,
+      { id, start: Number(currentTime.toFixed(2)), end: Math.max(currentTime + 0.5, end), scale, x_pct: 0.5, y_pct: 0.5 },
+    ]);
+    setSelection({ kind: "zoom", id });
+  };
+
+  // Playback skip over deleted cuts + live speed + active zoom preview
+  const handleTimeUpdate = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    const t = v.currentTime;
+    const curClip = clips.find((c) => t >= c.start && t < c.end);
+    if (curClip?.deleted) {
+      const next = clips.find((c) => !c.deleted && c.start >= curClip.end - 0.01);
+      if (next) {
+        v.currentTime = next.start;
+        setCurrentTime(next.start);
+        return;
+      }
+      v.pause();
+      setIsPlaying(false);
+    }
+    const desiredRate = Math.max(0.5, Math.min(2.0, (curClip?.speed ?? 1) * globalSpeed));
+    if (Math.abs(v.playbackRate - desiredRate) > 0.02) {
+      v.playbackRate = desiredRate;
+    }
+    setCurrentTime(t);
+  };
+
+  const activeZoom = zoomKeyframes.find((z) => currentTime >= z.start && currentTime <= z.end);
+  const previewTransform = useMemo(() => {
+    const parts: string[] = [];
+    if (activeZoom) parts.push(`scale(${activeZoom.scale.toFixed(2)})`);
+    if (rotation !== 0) parts.push(`rotate(${rotation}deg)`);
+    if (flipH) parts.push("scaleX(-1)");
+    if (flipV) parts.push("scaleY(-1)");
+    return parts.join(" ");
+  }, [activeZoom, rotation, flipH, flipV]);
+
+  const previewFilter = `brightness(${((1 + brightness) * gamma).toFixed(2)}) contrast(${contrast.toFixed(2)}) saturate(${saturation.toFixed(2)}) hue-rotate(${hueDeg}deg)`;
+  const outputDuration = clips
+    .filter((c) => !c.deleted)
+    .reduce((acc, c) => acc + (c.end - c.start) / (c.speed * globalSpeed) + (c.freeze_duration || 0), 0);
+
+  const selectedClip = selection?.kind === "clip" ? clips.find((c) => c.id === selection.id) || null : null;
+  const selectedText = selection?.kind === "text" ? timedTexts.find((t) => t.id === selection.id) || null : null;
+  const selectedBlur = selection?.kind === "blur" ? blurRegions.find((b) => b.id === selection.id) || null : null;
+  const selectedZoom = selection?.kind === "zoom" ? zoomKeyframes.find((z) => z.id === selection.id) || null : null;
+  const selectedAudio = selection?.kind === "audio" ? audioTracks[selection.idx] || null : null;
+
+  // Save / Load draft
+  const saveDraft = () => {
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        clips,
+        timedTexts,
+        blurRegions,
+        zoomKeyframes,
+        globalSpeed,
+        cropAspect,
+        rotation,
+        flipH,
+        flipV,
+        brightness,
+        contrast,
+        saturation,
+        watermarkText,
+        watermarkPos,
+        srtPath,
+        extraAudioPath,
+        extraAudioVolume,
+        autoDucking,
+      })
+    );
+    onNotice("success", "Project draft saved locally.");
+  };
+
+  const loadDraft = () => {
+    const raw = localStorage.getItem(draftKey);
+    if (!raw) {
+      onNotice("info", "No saved draft for this recording yet.");
+      return;
+    }
+    try {
+      const d = JSON.parse(raw);
+      if (Array.isArray(d.clips) && d.clips.length) setClips(d.clips);
+      if (Array.isArray(d.timedTexts)) setTimedTexts(d.timedTexts);
+      if (Array.isArray(d.blurRegions)) setBlurRegions(d.blurRegions);
+      if (Array.isArray(d.zoomKeyframes)) setZoomKeyframes(d.zoomKeyframes);
+      if (typeof d.globalSpeed === "number") setGlobalSpeed(d.globalSpeed);
+      if (d.cropAspect) setCropAspect(d.cropAspect);
+      if (typeof d.rotation === "number") setRotation(d.rotation);
+      if (typeof d.flipH === "boolean") setFlipH(d.flipH);
+      if (typeof d.flipV === "boolean") setFlipV(d.flipV);
+      if (typeof d.brightness === "number") setBrightness(d.brightness);
+      if (typeof d.contrast === "number") setContrast(d.contrast);
+      if (typeof d.saturation === "number") setSaturation(d.saturation);
+      if (typeof d.watermarkText === "string") setWatermarkText(d.watermarkText);
+      if (d.watermarkPos) setWatermarkPos(d.watermarkPos);
+      if (typeof d.srtPath === "string") setSrtPath(d.srtPath);
+      if (typeof d.extraAudioPath === "string") setExtraAudioPath(d.extraAudioPath);
+      if (typeof d.extraAudioVolume === "number") setExtraAudioVolume(d.extraAudioVolume);
+      if (typeof d.autoDucking === "boolean") setAutoDucking(d.autoDucking);
+      onNotice("success", "Project draft restored!");
+    } catch {
+      onNotice("error", "Could not read draft data.");
+    }
+  };
+
+  const handleExportFrame = async () => {
     setCapturingFrame(true);
     try {
       const outPath = await invoke<string>("export_editor_frame", {
         id: recording.id,
         timestampSeconds: currentTime,
-        format,
+        format: "png",
       });
-      onNotice("success", `Frame saved as ${format.toUpperCase()}: ${outPath.split(/[\\/]/).pop()}`);
+      onNotice("success", `Frame exported: ${outPath.split(/[\\/]/).pop()}`);
     } catch (err) {
-      onNotice("error", `Frame export failed: ${String(err)}`);
+      onNotice("error", String(err));
     } finally {
       setCapturingFrame(false);
     }
   };
 
-  const handleExtractTrack = async (trackIdx: number, fmt: "mp3" | "wav") => {
-    setExtractingTrack(trackIdx);
+  const handleExtractTrack = async (streamIdx: number, fmt: "mp3" | "wav") => {
+    setExtractingTrack(streamIdx);
     try {
-      const outPath = await invoke<string>("extract_audio", {
-        id: recording.id,
-        trackIndex: trackIdx,
-        format: fmt,
-      });
-      onNotice("success", `Audio exported: ${outPath.split(/[\\/]/).pop()}`);
+      const res = await api.extractAudio(recording.id, streamIdx, fmt);
+      const name = String(res[0] ?? res).split(/[\\/]/).pop();
+      onNotice("success", `Audio exported: ${name}`);
     } catch (err) {
-      onNotice("error", `Audio extract failed: ${String(err)}`);
+      onNotice("error", String(err));
     } finally {
       setExtractingTrack(null);
     }
@@ -580,7 +919,7 @@ export const VideoEditorModal: React.FC<Props> = ({
     if (exporting) return;
     setExporting(true);
     try {
-      const newItem = await invoke<RecordingItem>("export_edited_video", {
+      const saved = await invoke<RecordingItem>("export_edited_video", {
         id: recording.id,
         project: {
           video_clips: clips.map((c) => ({
@@ -604,6 +943,11 @@ export const VideoEditorModal: React.FC<Props> = ({
             trim_start: t.trim_start,
             trim_end: t.trim_end,
             linked: t.linked,
+            voice_fx: t.voice_fx || "none",
+            eq_low_db: t.eq_low_db || 0,
+            eq_mid_db: t.eq_mid_db || 0,
+            eq_high_db: t.eq_high_db || 0,
+            limiter_enabled: Boolean(t.limiter_enabled),
           })),
           keep_separate_tracks: keepSeparateTracks,
           crop_aspect: cropAspect,
@@ -616,38 +960,37 @@ export const VideoEditorModal: React.FC<Props> = ({
           watermark_text: watermarkText.trim() || null,
           watermark_position: watermarkPos,
           global_speed: globalSpeed,
-          blur_regions: blurRegions.map((b) => ({
-            x_pct: b.x_pct,
-            y_pct: b.y_pct,
-            w_pct: b.w_pct,
-            h_pct: b.h_pct,
-            start: b.start,
-            end: b.end,
-            strength: b.strength,
-          })),
-          timed_texts: timedTexts.map((t) => ({
-            text: t.text,
-            x_pct: t.x_pct,
-            y_pct: t.y_pct,
-            start: t.start,
-            end: t.end,
-            font_size: t.font_size,
-          })),
-          zoom_keyframes: zoomKeyframes.map((z) => ({
-            start: z.start,
-            end: z.end,
-            scale: z.scale,
-            x_pct: z.x_pct,
-            y_pct: z.y_pct,
-          })),
+          blur_regions: blurRegions.map(({ id: _, ...rest }) => rest),
+          timed_texts: timedTexts.map(({ id: _, ...rest }) => rest),
+          zoom_keyframes: zoomKeyframes.map(({ id: _, ...rest }) => rest),
           srt_path: srtPath.trim() || null,
           extra_audio_path: extraAudioPath.trim() || null,
           extra_audio_volume: extraAudioVolume,
           auto_ducking: autoDucking,
+          video_fade_in: videoFadeIn,
+          video_fade_out: videoFadeOut,
+          vignette,
+          sharpen,
+          film_grain: filmGrain,
+          chroma_key_enabled: chromaKeyEnabled,
+          chroma_key_color: chromaKeyColor,
+          chroma_key_similarity: chromaKeySim,
+          transition_style: transitionStyle,
+          overlay_image_path: overlayImgPath.trim() || null,
+          overlay_image_pos: overlayImgPos,
+          overlay_image_scale: overlayImgScale,
+          gamma,
+          temperature,
+          export_crf: exportCrf,
+          tint,
+          hue_deg: hueDeg,
+          shadows_warm: shadowsWarm,
+          highlights_warm: highlightsWarm,
+          lut_cube_path: lutCubePath.trim() || null,
         },
       });
-      onExported(newItem);
-      onNotice("success", `Edited video saved: ${newItem.filename}`);
+      onExported(saved);
+      onNotice("success", `Edited video saved: ${saved.filename}`);
       onClose();
     } catch (err) {
       onNotice("error", `Export failed: ${String(err)}`);
@@ -656,94 +999,569 @@ export const VideoEditorModal: React.FC<Props> = ({
     }
   };
 
-  const updateAudioTrack = (idx: number, patch: Partial<AudioTrackState>) => {
-    setAudioTracks((prev) => prev.map((t, i) => (i === idx ? { ...t, ...patch } : t)));
-  };
-
-  const tickCount = 10;
   const playheadPct = Math.max(0, Math.min(100, (currentTime / Math.max(0.1, duration)) * 100));
+  const deletedCount = clips.filter((c) => c.deleted).length;
+  const tickCount = 12;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex flex-col text-zinc-100 select-none">
-      {/* Top Studio Header */}
-      <div className="h-12 px-4 border-b border-white/[0.08] bg-[#0f1014] flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-            <Film className="w-4 h-4 text-[var(--recora-accent, #e11d48)]" />
-            <span>Recora Studio Editor</span>
+    <div className="fixed inset-0 z-50 bg-[#0b0c10] text-zinc-100 flex flex-col select-none font-sans">
+      {/* CAPCUT-STYLE TOP BAR */}
+      <header className="h-11 px-3 border-b border-white/[0.08] bg-[#14151a] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#00c4cc]/15 border border-[#00c4cc]/40 text-[#3ce3ea] text-xs font-semibold">
+            <Film className="w-3.5 h-3.5" />
+            <span>Studio</span>
           </div>
-          <span className="text-zinc-600">•</span>
-          <span className="text-xs text-zinc-400 truncate max-w-[260px]" title={recording.filename}>
+          <span className="text-xs text-zinc-200 font-medium truncate max-w-[240px]" title={recording.filename}>
             {recording.filename}
           </span>
-          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-white/[0.06] text-zinc-300 border border-white/[0.07]">
-            Out: {formatTimecode(outputDuration)}
+          <span className="hidden md:inline-block px-2 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono text-zinc-400">
+            Out {formatTimecode(outputDuration)}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <select
+            value={exportCrf}
+            onChange={(e) => setExportCrf(Number(e.target.value))}
+            className="hidden sm:block px-2 py-1 rounded bg-white/[0.06] border border-white/[0.1] text-[10px] font-mono text-zinc-200"
+            title="Export Quality Preset (CRF)"
+          >
+            <option value={14}>Master (CRF 14)</option>
+            <option value={18}>High (CRF 18)</option>
+            <option value={20}>Standard (CRF 20)</option>
+            <option value={26}>Compact (CRF 26)</option>
+          </select>
           <button
             type="button"
-            onClick={handleUndo}
-            disabled={history.length === 0}
-            className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-30 text-zinc-200 transition-colors"
-            title="Undo (Ctrl+Z)"
+            onClick={() => setShowShortcuts((v) => !v)}
+            className="px-2 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[11px] font-mono text-zinc-300"
+            title="Keyboard Shortcuts (?)"
           >
-            <Undo2 className="w-3.5 h-3.5" />
+            ?
           </button>
           <button
             type="button"
-            onClick={handleRedo}
-            disabled={future.length === 0}
-            className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-30 text-zinc-200 transition-colors"
-            title="Redo (Ctrl+Y)"
+            onClick={saveDraft}
+            className="flex items-center gap-1 px-2 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300"
+            title="Save Draft locally"
           >
-            <Redo2 className="w-3.5 h-3.5" />
+            <Save className="w-3 h-3" /> Save
           </button>
-          <div className="h-4 w-px bg-white/[0.1] mx-1" />
           <button
             type="button"
-            onClick={() => handleExportFrame("png")}
+            onClick={loadDraft}
+            className="flex items-center gap-1 px-2 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-300"
+            title="Load Saved Draft"
+          >
+            <FolderOpen className="w-3 h-3" /> Draft
+          </button>
+          <button
+            type="button"
+            onClick={handleExportFrame}
             disabled={capturingFrame || exporting}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-zinc-200 transition-colors disabled:opacity-50"
-            title="Export current frame as PNG image"
+            className="flex items-center gap-1 px-2 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-200 disabled:opacity-40"
+            title="Export current frame as PNG"
           >
-            {capturingFrame ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-            <span>Save Frame</span>
+            <Camera className="w-3 h-3" /> Frame
           </button>
           <button
             type="button"
             onClick={handleExportVideo}
             disabled={exporting || loading}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--recora-accent, #e11d48)] hover:opacity-90 text-xs font-semibold text-white transition-opacity disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#00c4cc] hover:bg-[#19d6de] text-zinc-950 text-xs font-bold transition disabled:opacity-50"
           >
             {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-            <span>{exporting ? `Exporting (${exportElapsed}s)...` : "Export Video"}</span>
+            <span>{exporting ? `Exporting ${exportElapsed}s...` : "Export"}</span>
           </button>
           <button
             type="button"
             onClick={() => !exporting && onClose()}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors ml-1"
-            title="Close (Esc)"
+            className="p-1.5 rounded hover:bg-white/[0.1] text-zinc-400 hover:text-white ml-1"
+            title="Close Editor (Esc)"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Split: Preview Stage + Right Inspector */}
+      {/* 3-COLUMN UPPER WORKSPACE */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Preview Stage */}
-        <div className="flex-1 min-w-0 bg-[#090a0d] flex flex-col">
-          <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden relative">
+        {/* LEFT CAPCUT ASSET PANEL */}
+        <aside className="w-72 border-r border-white/[0.08] bg-[#121318] flex flex-col shrink-0">
+          {/* Asset Category Tabs */}
+          <div className="grid grid-cols-5 border-b border-white/[0.07] bg-[#16171d] shrink-0">
+            {(
+              [
+                { id: "media", label: "Media", icon: Film },
+                { id: "audio", label: "Audio", icon: Music },
+                { id: "text", label: "Text", icon: Type },
+                { id: "effects", label: "Effects", icon: Sparkles },
+                { id: "filters", label: "Filters", icon: Palette },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              const active = leftTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setLeftTab(t.id)}
+                  className={`py-2 flex flex-col items-center gap-0.5 text-[10px] font-medium border-b-2 transition ${
+                    active
+                      ? "border-[#00c4cc] text-[#3ce3ea] bg-[#00c4cc]/5"
+                      : "border-transparent text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+            {leftTab === "media" && (
+              <>
+                <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-300">
+                  <span>Project Media</span>
+                  <span className="text-zinc-500 font-mono">{allRecordings.length || 1}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(allRecordings.length > 0 ? allRecordings : [recording]).map((rec) => {
+                    const isCurrent = rec.id === recording.id;
+                    return (
+                      <div
+                        key={rec.id}
+                        className={`rounded-lg overflow-hidden border bg-black/50 group relative ${
+                          isCurrent ? "border-[#00c4cc]" : "border-white/[0.08] hover:border-white/25"
+                        }`}
+                      >
+                        <div className="aspect-video bg-zinc-900 relative overflow-hidden">
+                          {rec.thumbnail_data_url ? (
+                            <img src={rec.thumbnail_data_url} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-zinc-700">
+                              <Film className="w-5 h-5" />
+                            </div>
+                          )}
+                          <span className="absolute bottom-1 right-1 px-1 rounded bg-black/80 text-[9px] font-mono text-white">
+                            {formatDuration(rec.duration_seconds)}
+                          </span>
+                          {!isCurrent && (
+                            <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 transition">
+                              {onSwitchRecording && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSwitchRecording(rec)}
+                                  className="px-1.5 py-1 rounded bg-white/15 hover:bg-white/25 text-[9px] font-semibold text-white"
+                                >
+                                  Open
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={mergingId !== null}
+                                onClick={async () => {
+                                  setMergingId(rec.id);
+                                  try {
+                                    const merged = await api.mergeRecordings([recording.id, rec.id]);
+                                    onExported(merged);
+                                    onNotice("success", `Appended clip into: ${merged.filename}`);
+                                    onSwitchRecording?.(merged);
+                                  } catch (err) {
+                                    onNotice("error", String(err));
+                                  } finally {
+                                    setMergingId(null);
+                                  }
+                                }}
+                                className="px-1.5 py-1 rounded bg-[#00c4cc] text-zinc-950 text-[9px] font-bold flex items-center gap-0.5"
+                                title="Merge this clip after current video"
+                              >
+                                <Plus className="w-2.5 h-2.5" /> Add
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="px-1.5 py-1 text-[10px] text-zinc-300 truncate" title={rec.filename}>
+                          {isCurrent ? `● ${rec.filename}` : rec.filename}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {leftTab === "audio" && (
+              <div className="space-y-3">
+                <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08] space-y-2">
+                  <div className="text-[11px] font-semibold text-zinc-200 flex items-center gap-1.5">
+                    <Music className="w-3.5 h-3.5 text-violet-400" />
+                    Add Background Music
+                  </div>
+                  <p className="text-[10px] text-zinc-400">
+                    Add any `.mp3`, `.wav`, or `.m4a` onto the timeline as a separate music track.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const p = await api.pickMediaFile("audio");
+                        if (p) {
+                          setExtraAudioPath(p);
+                          onNotice("success", `Added music track: ${p.split(/[\\/]/).pop()}`);
+                        }
+                      } catch (err) {
+                        onNotice("error", String(err));
+                      }
+                    }}
+                    className="w-full py-1.5 rounded-md bg-[#00c4cc] hover:bg-[#19d6de] text-zinc-950 font-bold text-[11px] flex items-center justify-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Choose Audio File
+                  </button>
+                  {extraAudioPath && (
+                    <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                      <div className="flex items-center justify-between text-[10px] text-violet-300">
+                        <span className="truncate">{extraAudioPath.split(/[\\/]/).pop()}</span>
+                        <button
+                          type="button"
+                          onClick={() => setExtraAudioPath("")}
+                          className="text-zinc-500 hover:text-red-400 pl-1"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <LabeledSlider
+                        label="Music Volume"
+                        value={extraAudioVolume}
+                        min={0}
+                        max={1.5}
+                        step={0.05}
+                        formatValue={(v) => `${Math.round(v * 100)}%`}
+                        onChange={setExtraAudioVolume}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08] space-y-2">
+                  <div className="text-[11px] font-semibold text-sky-300">
+                    Text-to-Speech Voiceover (Offline)
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={ttsText}
+                    onChange={(e) => setTtsText(e.target.value)}
+                    placeholder="Type script for voiceover..."
+                    className="w-full px-2 py-1.5 rounded bg-black/40 border border-white/[0.1] text-[11px] text-zinc-100 placeholder:text-zinc-500 resize-none"
+                  />
+                  <LabeledSlider
+                    label="Speech Speed"
+                    value={ttsRate}
+                    min={-4}
+                    max={4}
+                    step={1}
+                    formatValue={(v) => (v > 0 ? `+${v}` : String(v))}
+                    onChange={setTtsRate}
+                  />
+                  <button
+                    type="button"
+                    disabled={generatingTts || !ttsText.trim()}
+                    onClick={async () => {
+                      setGeneratingTts(true);
+                      try {
+                        const wavPath = await api.generateTtsVoiceover(ttsText, ttsRate);
+                        setExtraAudioPath(wavPath);
+                        setExtraAudioVolume(1.0);
+                        onNotice("success", `Voiceover added to timeline: ${wavPath.split(/[\\/]/).pop()}`);
+                      } catch (err) {
+                        onNotice("error", String(err));
+                      } finally {
+                        setGeneratingTts(false);
+                      }
+                    }}
+                    className="w-full py-1.5 rounded-md bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-[11px] disabled:opacity-40"
+                  >
+                    {generatingTts ? "Generating Voice..." : "Generate & Add to Timeline"}
+                  </button>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08] flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] font-medium text-zinc-200">Auto Audio Ducking</div>
+                    <div className="text-[10px] text-zinc-500">Dip PC/music when Mic speaks</div>
+                  </div>
+                  <ToggleSwitch checked={autoDucking} onChange={setAutoDucking} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-zinc-400">Recorded Tracks</div>
+                  {audioTracks.map((t, i) => (
+                    <button
+                      key={t.stream_index}
+                      type="button"
+                      onClick={() => setSelection({ kind: "audio", idx: i })}
+                      className="w-full p-2 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.07] flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] text-zinc-200 truncate">{t.title}</span>
+                      <span className={`text-[9px] px-1.5 py-0.5 rounded ${t.muted ? "bg-red-500/20 text-red-300" : "bg-emerald-500/15 text-emerald-300"}`}>
+                        {t.muted ? "MUTED" : `${Math.round(t.volume * 100)}%`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {leftTab === "text" && (
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-semibold text-zinc-300">Add Text to Timeline</div>
+                <div className="space-y-1.5">
+                  {TEXT_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.label}
+                      type="button"
+                      onClick={() => addTextTemplate(tpl)}
+                      className="w-full px-3 py-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-between group"
+                    >
+                      <div className="text-left">
+                        <div className="text-[11px] font-medium text-zinc-100">{tpl.label}</div>
+                        <div className="text-[9px] text-zinc-500">{tpl.text}</div>
+                      </div>
+                      <span className="w-5 h-5 rounded bg-[#00c4cc] text-zinc-950 flex items-center justify-center opacity-80 group-hover:opacity-100">
+                        <Plus className="w-3.5 h-3.5" />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="pt-2 border-t border-white/[0.07] space-y-1.5">
+                  <div className="text-[11px] font-semibold text-zinc-300">Subtitles (`.srt`)</div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const p = await api.pickMediaFile("srt");
+                        if (p) setSrtPath(p);
+                      } catch (err) {
+                        onNotice("error", String(err));
+                      }
+                    }}
+                    className="w-full py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[11px] text-zinc-200 flex items-center justify-center gap-1"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Import `.srt` File
+                  </button>
+                  {srtPath && (
+                    <div className="flex justify-between items-center text-[10px] text-sky-300 px-1">
+                      <span className="truncate">{srtPath.split(/[\\/]/).pop()}</span>
+                      <button type="button" onClick={() => setSrtPath("")} className="text-zinc-500 hover:text-red-400">
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-white/[0.07] space-y-1.5">
+                  <div className="text-[11px] font-semibold text-zinc-300">Persistent Watermark</div>
+                  <input
+                    type="text"
+                    value={watermarkText}
+                    onChange={(e) => setWatermarkText(e.target.value)}
+                    placeholder="@channel watermark"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-black/40 border border-white/[0.1] text-[11px] text-zinc-100 placeholder:text-zinc-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {leftTab === "effects" && (
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-semibold text-zinc-300">Add Effect at Playhead</div>
+                <button
+                  type="button"
+                  onClick={addBlurBox}
+                  className="w-full p-3 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <EyeOff className="w-4 h-4 text-sky-400" />
+                    <div>
+                      <div className="text-[11px] font-semibold text-sky-100">Blur / Privacy Box</div>
+                      <div className="text-[9px] text-sky-300/70">Drag & resize on video</div>
+                    </div>
+                  </div>
+                  <Plus className="w-4 h-4 text-sky-300" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => addZoomKeyframe(1.5)}
+                  className="w-full p-3 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Maximize2 className="w-4 h-4 text-amber-400" />
+                    <div>
+                      <div className="text-[11px] font-semibold text-amber-100">Zoom In (1.5×)</div>
+                      <div className="text-[9px] text-amber-300/70">Dynamic focus zoom</div>
+                    </div>
+                  </div>
+                  <Plus className="w-4 h-4 text-amber-300" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => addZoomKeyframe(2.0)}
+                  className="w-full p-3 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ZoomIn className="w-4 h-4 text-amber-400" />
+                    <div>
+                      <div className="text-[11px] font-semibold text-amber-100">Close Zoom (2.0×)</div>
+                      <div className="text-[9px] text-amber-300/70">Strong detail zoom</div>
+                    </div>
+                  </div>
+                  <Plus className="w-4 h-4 text-amber-300" />
+                </button>
+
+                {/* Video FX: Vignette, Sharpen, Film Grain, Fade, Transitions, Chroma Key */}
+                <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                  <div className="text-[11px] font-semibold text-zinc-300">Visual Effects</div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-300">Vignette</span>
+                    <ToggleSwitch checked={vignette} onChange={setVignette} />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-300">Sharpen</span>
+                    <ToggleSwitch checked={sharpen} onChange={setSharpen} />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-300">Film Grain</span>
+                    <ToggleSwitch checked={filmGrain} onChange={setFilmGrain} />
+                  </div>
+                  <LabeledSlider label="Fade In" value={videoFadeIn} min={0} max={3} step={0.1} formatValue={(v) => `${v.toFixed(1)}s`} onChange={setVideoFadeIn} />
+                  <LabeledSlider label="Fade Out" value={videoFadeOut} min={0} max={3} step={0.1} formatValue={(v) => `${v.toFixed(1)}s`} onChange={setVideoFadeOut} />
+                </div>
+
+                <div className="pt-2.5 border-t border-white/[0.08] space-y-1.5">
+                  <div className="text-[11px] font-semibold text-zinc-300">Transition Style</div>
+                  <select
+                    value={transitionStyle}
+                    onChange={(e) => setTransitionStyle(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded bg-black/40 border border-white/[0.12] text-[11px] text-zinc-100"
+                  >
+                    <option value="none">None (Hard Cut)</option>
+                    <option value="fade">Fade to Black</option>
+                    <option value="dissolve">Cross Dissolve</option>
+                    <option value="wipeleft">Wipe Left</option>
+                    <option value="slideleft">Slide Left</option>
+                  </select>
+                </div>
+
+                <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-emerald-300">Chroma Key (Green Screen)</span>
+                    <ToggleSwitch checked={chromaKeyEnabled} onChange={setChromaKeyEnabled} />
+                  </div>
+                  {chromaKeyEnabled && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-zinc-400">Key Color</span>
+                        <input
+                          type="color"
+                          value={chromaKeyColor}
+                          onChange={(e) => setChromaKeyColor(e.target.value)}
+                          className="w-6 h-5 rounded border border-white/20 bg-transparent cursor-pointer"
+                        />
+                        <span className="font-mono text-[10px] text-zinc-300">{chromaKeyColor}</span>
+                      </div>
+                      <LabeledSlider label="Similarity" value={chromaKeySim} min={0.05} max={0.45} step={0.02} formatValue={(v) => `${Math.round(v * 100)}%`} onChange={setChromaKeySim} />
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2.5 border-t border-white/[0.08] space-y-1.5">
+                  <div className="text-[11px] font-semibold text-zinc-300">Image / Logo Overlay</div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const p = await api.pickMediaFile("image");
+                        if (p) setOverlayImgPath(p);
+                      } catch (err) {
+                        onNotice("error", String(err));
+                      }
+                    }}
+                    className="w-full py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[11px] text-zinc-200 flex items-center justify-center gap-1"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Browse Logo / PNG
+                  </button>
+                  {overlayImgPath && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-sky-300">
+                        <span className="truncate">{overlayImgPath.split(/[\\/]/).pop()}</span>
+                        <button type="button" onClick={() => setOverlayImgPath("")} className="text-zinc-500 hover:text-red-400">Clear</button>
+                      </div>
+                      <LabeledSlider label="Size" value={overlayImgScale} min={0.08} max={0.45} step={0.02} formatValue={(v) => `${Math.round(v * 100)}%`} onChange={setOverlayImgScale} />
+                      <select
+                        value={overlayImgPos}
+                        onChange={(e) => setOverlayImgPos(e.target.value)}
+                        className="w-full px-2 py-1 rounded bg-black/40 border border-white/[0.12] text-[10px] text-zinc-200"
+                      >
+                        <option value="top-right">Top Right</option>
+                        <option value="top-left">Top Left</option>
+                        <option value="bottom-right">Bottom Right</option>
+                        <option value="bottom-left">Bottom Left</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {leftTab === "filters" && (
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-semibold text-zinc-300">One-Click Color Filters</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {FILTER_PRESETS.map((fp) => (
+                    <button
+                      key={fp.name}
+                      type="button"
+                      onClick={() => {
+                        setBrightness(fp.brightness);
+                        setContrast(fp.contrast);
+                        setSaturation(fp.saturation);
+                        setGamma(fp.gamma ?? 1);
+                        setTemperature(fp.temperature ?? 0);
+                        setTint(fp.tint ?? 0);
+                        setHueDeg(fp.hueDeg ?? 0);
+                        setShadowsWarm(fp.shadowsWarm ?? 0);
+                        setHighlightsWarm(fp.highlightsWarm ?? 0);
+                      }}
+                      className="rounded-lg overflow-hidden border border-white/[0.08] hover:border-[#00c4cc] text-left transition"
+                    >
+                      <div className={`h-10 bg-gradient-to-br ${fp.swatch}`} />
+                      <div className="px-2 py-1 text-[10px] font-medium text-zinc-200 bg-black/40">
+                        {fp.name}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* CENTER VIDEO PREVIEW STAGE */}
+        <main className="flex-1 min-w-0 bg-[#07080b] flex flex-col">
+          <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden">
             <div
               ref={previewBoxRef}
-              className="relative max-w-full max-h-full flex items-center justify-center overflow-hidden rounded-xl border border-white/[0.08] bg-black shadow-2xl"
+              className="relative max-w-full max-h-full flex items-center justify-center overflow-hidden rounded-lg border border-white/[0.08] bg-black shadow-2xl"
             >
               <video
                 ref={videoRef}
                 src={videoSrc}
-                className="max-h-[46vh] max-w-full object-contain transition-transform duration-150"
+                className="max-h-[44vh] max-w-full object-contain transition-transform duration-150"
                 style={{
                   transform: previewTransform || undefined,
                   filter: previewFilter,
@@ -754,216 +1572,482 @@ export const VideoEditorModal: React.FC<Props> = ({
                 onTimeUpdate={handleTimeUpdate}
                 onLoadedMetadata={(e) => {
                   const d = e.currentTarget.duration;
-                  if (Number.isFinite(d) && d > 0.5 && !info) {
-                    setDuration(d);
-                  }
+                  if (Number.isFinite(d) && d > 0.5 && !info) setDuration(d);
                 }}
               />
+
+              {/* Live Vignette Overlay */}
+              {vignette && (
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background: "radial-gradient(circle, transparent 48%, rgba(0,0,0,0.68) 100%)",
+                  }}
+                />
+              )}
+
+              {/* Live Logo / Image Overlay Preview */}
+              {overlayImgPath.trim() && (
+                <img
+                  src={convertFileSrc(overlayImgPath.trim())}
+                  alt=""
+                  style={{ width: `${Math.round(overlayImgScale * 100)}%` }}
+                  className={`pointer-events-none absolute rounded shadow-lg ${
+                    overlayImgPos === "top-left"
+                      ? "top-2.5 left-2.5"
+                      : overlayImgPos === "bottom-left"
+                      ? "bottom-2.5 left-2.5"
+                      : overlayImgPos === "bottom-right"
+                      ? "bottom-2.5 right-2.5"
+                      : "top-2.5 right-2.5"
+                  }`}
+                />
+              )}
+
+              {/* Persistent Watermark Preview */}
               {watermarkText.trim() && (
                 <div
-                  className={`pointer-events-none absolute px-2.5 py-1 rounded bg-black/55 text-white text-xs font-medium ${
+                  className={`pointer-events-none absolute px-2 py-0.5 rounded bg-black/55 text-white text-[11px] font-medium ${
                     watermarkPos === "top-left"
-                      ? "top-3 left-3"
+                      ? "top-2.5 left-2.5"
                       : watermarkPos === "top-right"
-                      ? "top-3 right-3"
+                      ? "top-2.5 right-2.5"
                       : watermarkPos === "bottom-left"
-                      ? "bottom-3 left-3"
-                      : "bottom-3 right-3"
+                      ? "bottom-2.5 left-2.5"
+                      : "bottom-2.5 right-2.5"
                   }`}
                 >
                   {watermarkText}
                 </div>
               )}
-              {/* Interactive Draggable Blur / Privacy Boxes */}
+
+              {/* Live Draggable & Resizable Blur Boxes */}
               {blurRegions
                 .filter((b) => currentTime >= b.start && currentTime <= b.end)
-                .map((b) => (
-                  <div
-                    key={b.id}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      setDragOverlay({
-                        kind: "blur",
-                        id: b.id,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        origX: b.x_pct,
-                        origY: b.y_pct,
-                      });
-                    }}
-                    style={{
-                      left: `${b.x_pct * 100}%`,
-                      top: `${b.y_pct * 100}%`,
-                      width: `${b.w_pct * 100}%`,
-                      height: `${b.h_pct * 100}%`,
-                      backdropFilter: `blur(${Math.max(4, Math.round(b.strength / 2))}px)`,
-                      WebkitBackdropFilter: `blur(${Math.max(4, Math.round(b.strength / 2))}px)`,
-                    }}
-                    className="absolute border border-dashed border-sky-400/80 bg-black/20 rounded cursor-move z-10 flex items-start justify-end p-0.5"
-                    title="Drag to move blur box"
-                  >
-                    <span className="text-[9px] font-mono px-1 rounded bg-black/60 text-sky-300">
-                      BLUR
-                    </span>
+                .map((b) => {
+                  const isSel = selection?.kind === "blur" && selection.id === b.id;
+                  return (
                     <div
+                      key={b.id}
                       onMouseDown={(e) => {
                         e.stopPropagation();
-                        setDragOverlay({
-                          kind: "blur-resize",
-                          id: b.id,
-                          startX: e.clientX,
-                          startY: e.clientY,
-                          origW: b.w_pct,
-                          origH: b.h_pct,
-                        });
+                        setSelection({ kind: "blur", id: b.id });
+                        setPreviewDrag({ kind: "blur", id: b.id, startX: e.clientX, startY: e.clientY, origX: b.x_pct, origY: b.y_pct });
                       }}
-                      className="absolute bottom-0 right-0 w-3 h-3 bg-sky-400 rounded-tl cursor-nwse-resize"
-                      title="Drag to resize blur box"
-                    />
-                  </div>
-                ))}
+                      style={{
+                        left: `${b.x_pct * 100}%`,
+                        top: `${b.y_pct * 100}%`,
+                        width: `${b.w_pct * 100}%`,
+                        height: `${b.h_pct * 100}%`,
+                        backdropFilter: `blur(${Math.max(4, Math.round(b.strength / 2))}px)`,
+                        WebkitBackdropFilter: `blur(${Math.max(4, Math.round(b.strength / 2))}px)`,
+                      }}
+                      className={`absolute rounded cursor-move z-10 border ${
+                        isSel ? "border-[#00c4cc] ring-1 ring-[#00c4cc]" : "border-dashed border-sky-400/70"
+                      }`}
+                    >
+                      <span className="text-[8px] font-mono px-1 rounded-br bg-sky-500/80 text-zinc-950 font-bold">
+                        BLUR
+                      </span>
+                      <div
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          setSelection({ kind: "blur", id: b.id });
+                          setPreviewDrag({ kind: "blur-resize", id: b.id, startX: e.clientX, startY: e.clientY, origW: b.w_pct, origH: b.h_pct });
+                        }}
+                        className="absolute bottom-0 right-0 w-3 h-3 bg-[#00c4cc] rounded-tl cursor-nwse-resize"
+                      />
+                    </div>
+                  );
+                })}
 
-              {/* Interactive Draggable Timed Titles */}
+              {/* Live Draggable Timed Titles */}
               {timedTexts
                 .filter((t) => currentTime >= t.start && currentTime <= t.end)
-                .map((t) => (
-                  <div
-                    key={t.id}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      setDragOverlay({
-                        kind: "text",
-                        id: t.id,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        origX: t.x_pct,
-                        origY: t.y_pct,
-                      });
-                    }}
-                    style={{
-                      left: `${t.x_pct * 100}%`,
-                      top: `${t.y_pct * 100}%`,
-                      transform: "translate(-50%, -50%)",
-                    }}
-                    className="absolute px-2.5 py-1 rounded bg-black/60 border border-white/25 text-white text-xs font-medium cursor-move z-20 whitespace-nowrap"
-                    title="Drag to move title"
-                  >
-                    {t.text}
-                  </div>
-                ))}
-
-              {cropAspect !== "original" && (
-                <div className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 border border-white/20 text-[10px] font-mono text-zinc-200">
-                  Crop: {cropAspect}
-                </div>
-              )}
+                .map((t) => {
+                  const isSel = selection?.kind === "text" && selection.id === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setSelection({ kind: "text", id: t.id });
+                        setPreviewDrag({ kind: "text", id: t.id, startX: e.clientX, startY: e.clientY, origX: t.x_pct, origY: t.y_pct });
+                      }}
+                      style={{
+                        left: `${t.x_pct * 100}%`,
+                        top: `${t.y_pct * 100}%`,
+                        transform: "translate(-50%, -50%)",
+                        fontSize: `${Math.max(11, Math.round(t.font_size * 0.48))}px`,
+                      }}
+                      className={`absolute px-2.5 py-1 rounded bg-black/60 text-white font-semibold cursor-move z-20 whitespace-nowrap border ${
+                        isSel ? "border-[#00c4cc]" : "border-white/25"
+                      }`}
+                    >
+                      {t.text}
+                    </div>
+                  );
+                })}
             </div>
           </div>
 
-          {/* Transport Bar */}
-          <div className="h-11 px-4 border-t border-white/[0.06] bg-[#0f1014] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2 font-mono text-xs text-zinc-300 w-36">
-              <span className="text-zinc-100 font-semibold">{formatTimecode(currentTime)}</span>
+          {/* Player Transport Bar */}
+          <div className="h-10 px-3 border-t border-white/[0.06] bg-[#14151a] flex items-center justify-between shrink-0 text-xs">
+            <div className="font-mono tabular-nums flex items-center gap-1 w-32">
+              <span className="text-[#3ce3ea] font-semibold">{formatTimecode(currentTime)}</span>
               <span className="text-zinc-600">/</span>
               <span className="text-zinc-400">{formatTimecode(duration)}</span>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => seekTo(0)}
-                className="p-1.5 rounded-md hover:bg-white/[0.08] text-zinc-300"
-                title="Jump to start"
-              >
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => seekTo(0)} className="p-1.5 rounded hover:bg-white/10 text-zinc-300" title="Start">
                 <SkipBack className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => seekTo(currentTime - 0.1)} className="p-1.5 rounded hover:bg-white/10 text-zinc-300" title="Step back">
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={togglePlay}
-                className="w-8 h-8 rounded-full bg-white text-zinc-950 hover:bg-zinc-200 flex items-center justify-center transition-colors"
+                className="w-7 h-7 rounded-full bg-white hover:bg-zinc-200 text-zinc-950 flex items-center justify-center mx-0.5"
                 title="Play / Pause (Space)"
               >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
               </button>
-              <button
-                type="button"
-                onClick={() => seekTo(duration)}
-                className="p-1.5 rounded-md hover:bg-white/[0.08] text-zinc-300"
-                title="Jump to end"
-              >
+              <button type="button" onClick={() => seekTo(currentTime + 0.1)} className="p-1.5 rounded hover:bg-white/10 text-zinc-300" title="Step forward">
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => seekTo(duration)} className="p-1.5 rounded hover:bg-white/10 text-zinc-300" title="End">
                 <SkipForward className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="flex items-center justify-end gap-2 w-36 text-[11px] text-zinc-400">
-              {info ? (
-                <span className="font-mono">
-                  {info.width}×{info.height} • {Math.round(info.fps)}fps
-                </span>
-              ) : (
-                <span className="font-mono">{formatDuration(duration)}</span>
-              )}
+            <div className="flex items-center justify-end gap-1.5 w-32">
+              <select
+                value={cropAspect}
+                onChange={(e) => setCropAspect(e.target.value)}
+                className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.1] text-[10px] font-mono text-zinc-200"
+              >
+                <option value="original">Ratio: Orig</option>
+                <option value="16:9">16:9</option>
+                <option value="9:16">9:16</option>
+                <option value="1:1">1:1</option>
+                <option value="4:3">4:3</option>
+              </select>
             </div>
           </div>
-        </div>
+        </main>
 
-        {/* Right Inspector Panel */}
-        <div className="w-80 border-l border-white/[0.08] bg-[#111216] flex flex-col shrink-0">
-          <div className="p-2 border-b border-white/[0.07] grid grid-cols-4 gap-1">
-            {(
-              [
-                { id: "video", label: "Video", icon: SlidersHorizontal },
-                { id: "audio", label: "Audio", icon: Music },
-                { id: "overlay", label: "Text", icon: Type },
-                { id: "export", label: "Export", icon: Download },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = inspectorTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setInspectorTab(tab.id)}
-                  className={`flex flex-col items-center gap-1 py-1.5 rounded-lg text-[10px] font-medium transition-colors ${
-                    active
-                      ? "bg-white/[0.1] text-white"
-                      : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
-                </button>
-              );
-            })}
+        {/* RIGHT CONTEXT-AWARE INSPECTOR */}
+        <aside className="w-64 border-l border-white/[0.08] bg-[#121318] flex flex-col shrink-0">
+          <div className="h-9 px-3 border-b border-white/[0.07] bg-[#16171d] flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200 shrink-0">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#00c4cc]" />
+            <span>
+              {selectedText
+                ? "Text Properties"
+                : selectedBlur
+                ? "Blur Properties"
+                : selectedZoom
+                ? "Zoom Keyframe"
+                : selectedAudio
+                ? `Audio: ${selectedAudio.title}`
+                : "Video & Adjust"}
+            </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
-            {inspectorTab === "video" && (
-              <>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-zinc-300 font-medium">
-                    <span>Global Speed</span>
-                    <span className="font-mono text-zinc-400">{globalSpeed.toFixed(2)}×</span>
-                  </div>
-                  <SegmentedControl
-                    value={String(globalSpeed)}
-                    onChange={(v) => setGlobalSpeed(Number(v))}
-                    options={[
-                      { value: "0.5", label: "0.5×" },
-                      { value: "1", label: "1×" },
-                      { value: "1.25", label: "1.25×" },
-                      { value: "1.5", label: "1.5×" },
-                      { value: "2", label: "2×" },
-                    ]}
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+            {selectedText && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-300">Text</label>
+                  <input
+                    type="text"
+                    value={selectedText.text}
+                    onChange={(e) =>
+                      setTimedTexts((p) => p.map((x) => (x.id === selectedText.id ? { ...x, text: e.target.value } : x)))
+                    }
+                    className="w-full px-2.5 py-1.5 rounded bg-black/40 border border-white/[0.12] text-zinc-100 text-xs"
                   />
                 </div>
+                <LabeledSlider
+                  label="Font Size"
+                  value={selectedText.font_size}
+                  min={14}
+                  max={72}
+                  step={2}
+                  formatValue={(v) => `${v}px`}
+                  onChange={(v) =>
+                    setTimedTexts((p) => p.map((x) => (x.id === selectedText.id ? { ...x, font_size: v } : x)))
+                  }
+                />
+                <div className="text-[10px] font-mono text-zinc-400">
+                  {formatTimecode(selectedText.start)} → {formatTimecode(selectedText.end)}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteSelected}
+                  className="w-full py-1.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-medium"
+                >
+                  Delete Text
+                </button>
+              </div>
+            )}
 
+            {selectedBlur && (
+              <div className="space-y-3">
+                <LabeledSlider
+                  label="Blur Strength"
+                  value={selectedBlur.strength}
+                  min={6}
+                  max={32}
+                  step={2}
+                  formatValue={(v) => `${v}px`}
+                  onChange={(v) =>
+                    setBlurRegions((p) => p.map((x) => (x.id === selectedBlur.id ? { ...x, strength: v } : x)))
+                  }
+                />
+                <LabeledSlider
+                  label="Width"
+                  value={selectedBlur.w_pct}
+                  min={0.08}
+                  max={0.9}
+                  step={0.02}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) =>
+                    setBlurRegions((p) => p.map((x) => (x.id === selectedBlur.id ? { ...x, w_pct: v } : x)))
+                  }
+                />
+                <LabeledSlider
+                  label="Height"
+                  value={selectedBlur.h_pct}
+                  min={0.06}
+                  max={0.9}
+                  step={0.02}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) =>
+                    setBlurRegions((p) => p.map((x) => (x.id === selectedBlur.id ? { ...x, h_pct: v } : x)))
+                  }
+                />
+                <div className="text-[10px] font-mono text-zinc-400">
+                  {formatTimecode(selectedBlur.start)} → {formatTimecode(selectedBlur.end)}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteSelected}
+                  className="w-full py-1.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-medium"
+                >
+                  Delete Blur
+                </button>
+              </div>
+            )}
+
+            {selectedZoom && (
+              <div className="space-y-3">
+                <LabeledSlider
+                  label="Zoom Scale"
+                  value={selectedZoom.scale}
+                  min={1.1}
+                  max={2.5}
+                  step={0.1}
+                  formatValue={(v) => `${v.toFixed(1)}×`}
+                  onChange={(v) =>
+                    setZoomKeyframes((p) => p.map((x) => (x.id === selectedZoom.id ? { ...x, scale: v } : x)))
+                  }
+                />
+                <div className="text-[10px] font-mono text-zinc-400">
+                  {formatTimecode(selectedZoom.start)} → {formatTimecode(selectedZoom.end)}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteSelected}
+                  className="w-full py-1.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-medium"
+                >
+                  Delete Zoom
+                </button>
+              </div>
+            )}
+
+            {selectedAudio && selection?.kind === "audio" && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300 font-medium">Mute Track</span>
+                  <ToggleSwitch
+                    checked={selectedAudio.muted}
+                    onChange={(v) =>
+                      setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, muted: v } : t)))
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300 font-medium">Linked to Video</span>
+                  <ToggleSwitch
+                    checked={selectedAudio.linked}
+                    onChange={(v) =>
+                      setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, linked: v } : t)))
+                    }
+                  />
+                </div>
+                <LabeledSlider
+                  label="Volume"
+                  value={selectedAudio.volume}
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) =>
+                    setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, volume: v } : t)))
+                  }
+                />
+                <div className="space-y-2 pt-2 border-t border-white/[0.07]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-300">Noise Removal</span>
+                    <ToggleSwitch
+                      checked={selectedAudio.noise_remove}
+                      onChange={(v) =>
+                        setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, noise_remove: v } : t)))
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-300">Auto Loudness</span>
+                    <ToggleSwitch
+                      checked={selectedAudio.normalize}
+                      onChange={(v) =>
+                        setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, normalize: v } : t)))
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-300">Remove Silence</span>
+                    <ToggleSwitch
+                      checked={selectedAudio.remove_silence}
+                      onChange={(v) =>
+                        setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, remove_silence: v } : t)))
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1 pt-2 border-t border-white/[0.07]">
+                  <label className="text-[11px] text-zinc-300 font-medium block">Voice Changer / Audio FX</label>
+                  <select
+                    value={selectedAudio.voice_fx || "none"}
+                    onChange={(e) =>
+                      setAudioTracks((p) =>
+                        p.map((t, i) => (i === selection.idx ? { ...t, voice_fx: e.target.value } : t))
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded bg-black/40 border border-white/[0.12] text-[11px] text-zinc-100"
+                  >
+                    <option value="none">Normal (Original)</option>
+                    <option value="deep">Deep Voice</option>
+                    <option value="chipmunk">Chipmunk / High Pitch</option>
+                    <option value="echo">Echo / Reverb</option>
+                    <option value="bass">Bass Boost</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-white/[0.07]">
+                  <div className="text-[11px] font-semibold text-zinc-300">3-Band EQ & Limiter</div>
+                  <LabeledSlider
+                    label="Low (120Hz)"
+                    value={selectedAudio.eq_low_db || 0}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    formatValue={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}dB`}
+                    onChange={(v) =>
+                      setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, eq_low_db: v } : t)))
+                    }
+                  />
+                  <LabeledSlider
+                    label="Mid (1kHz)"
+                    value={selectedAudio.eq_mid_db || 0}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    formatValue={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}dB`}
+                    onChange={(v) =>
+                      setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, eq_mid_db: v } : t)))
+                    }
+                  />
+                  <LabeledSlider
+                    label="High (8kHz)"
+                    value={selectedAudio.eq_high_db || 0}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    formatValue={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}dB`}
+                    onChange={(v) =>
+                      setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, eq_high_db: v } : t)))
+                    }
+                  />
+                  <div className="flex items-center justify-between pt-0.5">
+                    <span className="text-[11px] text-zinc-300">Audio Limiter</span>
+                    <ToggleSwitch
+                      checked={Boolean(selectedAudio.limiter_enabled)}
+                      onChange={(v) =>
+                        setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, limiter_enabled: v } : t)))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <LabeledSlider
+                  label="Fade In"
+                  value={selectedAudio.fade_in}
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  formatValue={(v) => `${v.toFixed(1)}s`}
+                  onChange={(v) =>
+                    setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, fade_in: v } : t)))
+                  }
+                />
+                <LabeledSlider
+                  label="Fade Out"
+                  value={selectedAudio.fade_out}
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  formatValue={(v) => `${v.toFixed(1)}s`}
+                  onChange={(v) =>
+                    setAudioTracks((p) => p.map((t, i) => (i === selection.idx ? { ...t, fade_out: v } : t)))
+                  }
+                />
+                <div className="flex gap-1.5 pt-2 border-t border-white/[0.07]">
+                  <button
+                    type="button"
+                    disabled={extractingTrack !== null}
+                    onClick={() => handleExtractTrack(selectedAudio.stream_index, "mp3")}
+                    className="flex-1 py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-200"
+                  >
+                    MP3
+                  </button>
+                  <button
+                    type="button"
+                    disabled={extractingTrack !== null}
+                    onClick={() => handleExtractTrack(selectedAudio.stream_index, "wav")}
+                    className="flex-1 py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-200"
+                  >
+                    WAV
+                  </button>
+                </div>
+                {audioTracks.length > 1 && (
+                  <div className="flex items-center justify-between pt-2 border-t border-white/[0.07]">
+                    <span className="text-[11px] text-zinc-400">Keep Separate Tracks</span>
+                    <ToggleSwitch checked={keepSeparateTracks} onChange={setKeepSeparateTracks} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(!selection || selection.kind === "clip") && (
+              <div className="space-y-3">
                 {selectedClip && (
-                  <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.07] space-y-2">
-                    <div className="flex items-center justify-between text-[11px] font-medium text-zinc-300">
-                      <span>Selected Clip</span>
-                      <span className="font-mono text-zinc-400">
+                  <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08] space-y-2">
+                    <div className="flex justify-between text-[10px] font-mono text-zinc-400">
+                      <span>Clip</span>
+                      <span>
                         {formatTimecode(selectedClip.start)} → {formatTimecode(selectedClip.end)}
                       </span>
                     </div>
@@ -975,13 +2059,11 @@ export const VideoEditorModal: React.FC<Props> = ({
                       step={0.05}
                       formatValue={(v) => `${v.toFixed(2)}×`}
                       onChange={(val) =>
-                        setClips((prev) =>
-                          prev.map((c) => (c.id === selectedClip.id ? { ...c, speed: val } : c))
-                        )
+                        setClips((prev) => prev.map((c) => (c.id === selectedClip.id ? { ...c, speed: val } : c)))
                       }
                     />
                     <LabeledSlider
-                      label="Freeze End Frame"
+                      label="Freeze End"
                       value={selectedClip.freeze_duration || 0}
                       min={0}
                       max={5}
@@ -989,25 +2071,21 @@ export const VideoEditorModal: React.FC<Props> = ({
                       formatValue={(v) => `+${v.toFixed(1)}s`}
                       onChange={(val) =>
                         setClips((prev) =>
-                          prev.map((c) =>
-                            c.id === selectedClip.id ? { ...c, freeze_duration: val } : c
-                          )
+                          prev.map((c) => (c.id === selectedClip.id ? { ...c, freeze_duration: val } : c))
                         )
                       }
                     />
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[11px] text-zinc-300">Reverse Clip</span>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-zinc-300">Reverse</span>
                       <ToggleSwitch
                         checked={Boolean(selectedClip.reverse)}
-                        onChange={(val) =>
-                          setClips((prev) =>
-                            prev.map((c) => (c.id === selectedClip.id ? { ...c, reverse: val } : c))
-                          )
+                        onChange={(v) =>
+                          setClips((prev) => prev.map((c) => (c.id === selectedClip.id ? { ...c, reverse: v } : c)))
                         }
                       />
                     </div>
                     {clips.length > 1 && (
-                      <div className="flex gap-1.5 pt-1">
+                      <div className="flex gap-1 pt-1">
                         <button
                           type="button"
                           onClick={() => {
@@ -1015,804 +2093,204 @@ export const VideoEditorModal: React.FC<Props> = ({
                             if (idx <= 0) return;
                             const next = [...clips];
                             [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                            pushClipsWithHistory(next);
+                            pushClips(next);
                           }}
-                          className="flex-1 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-200"
+                          className="flex-1 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] flex items-center justify-center gap-0.5"
                         >
-                          ← Move Left
+                          <ArrowLeftRight className="w-2.5 h-2.5" /> Move L
                         </button>
                         <button
                           type="button"
                           onClick={() => {
                             const idx = clips.findIndex((c) => c.id === selectedClip.id);
-                            if (idx === -1 || idx >= clips.length - 1) return;
+                            if (idx < 0 || idx >= clips.length - 1) return;
                             const next = [...clips];
                             [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-                            pushClipsWithHistory(next);
+                            pushClips(next);
                           }}
-                          className="flex-1 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-zinc-200"
+                          className="flex-1 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] flex items-center justify-center gap-0.5"
                         >
-                          Move Right →
+                          Move R <ArrowLeftRight className="w-2.5 h-2.5" />
                         </button>
                       </div>
                     )}
                   </div>
                 )}
 
-                <div className="space-y-1.5">
-                  <span className="text-zinc-300 font-medium block">Crop / Aspect Ratio</span>
-                  <div className="grid grid-cols-5 gap-1">
-                    {["original", "16:9", "9:16", "1:1", "4:3"].map((ratio) => (
-                      <button
-                        key={ratio}
-                        type="button"
-                        onClick={() => setCropAspect(ratio)}
-                        className={`py-1.5 rounded-md text-[10px] font-medium border transition-colors ${
-                          cropAspect === ratio
-                            ? "bg-[var(--recora-accent, #e11d48)] border-[var(--recora-accent, #e11d48)] text-white"
-                            : "bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.08]"
-                        }`}
-                      >
-                        {ratio === "original" ? "Orig" : ratio}
-                      </button>
-                    ))}
-                  </div>
+                <LabeledSlider
+                  label="Global Speed"
+                  value={globalSpeed}
+                  min={0.5}
+                  max={2}
+                  step={0.05}
+                  formatValue={(v) => `${v.toFixed(2)}×`}
+                  onChange={setGlobalSpeed}
+                />
+
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setRotation((r) => (r + 90) % 360)}
+                    className="py-1.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[10px] flex items-center justify-center gap-1"
+                  >
+                    <RotateCw className="w-3 h-3" /> {rotation}°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFlipH((v) => !v)}
+                    className={`py-1.5 rounded border text-[10px] flex items-center justify-center gap-1 ${
+                      flipH ? "bg-[#00c4cc] text-zinc-950 border-[#00c4cc] font-bold" : "bg-white/[0.05] border-white/[0.08]"
+                    }`}
+                  >
+                    <FlipHorizontal className="w-3 h-3" /> H
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFlipV((v) => !v)}
+                    className={`py-1.5 rounded border text-[10px] flex items-center justify-center gap-1 ${
+                      flipV ? "bg-[#00c4cc] text-zinc-950 border-[#00c4cc] font-bold" : "bg-white/[0.05] border-white/[0.08]"
+                    }`}
+                  >
+                    <FlipVertical className="w-3 h-3" /> V
+                  </button>
                 </div>
 
-                <div className="space-y-1.5">
-                  <span className="text-zinc-300 font-medium block">Rotate & Flip</span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setRotation((r) => (r + 90) % 360)}
-                      className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-zinc-200"
-                    >
-                      <RotateCw className="w-3.5 h-3.5" /> {rotation}°
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFlipH((v) => !v)}
-                      className={`flex items-center justify-center gap-1 py-1.5 rounded-lg border ${
-                        flipH
-                          ? "bg-[var(--recora-accent, #e11d48)] border-[var(--recora-accent, #e11d48)] text-white"
-                          : "bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.08] text-zinc-200"
-                      }`}
-                    >
-                      <FlipHorizontal className="w-3.5 h-3.5" /> Flip H
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFlipV((v) => !v)}
-                      className={`flex items-center justify-center gap-1 py-1.5 rounded-lg border ${
-                        flipV
-                          ? "bg-[var(--recora-accent, #e11d48)] border-[var(--recora-accent, #e11d48)] text-white"
-                          : "bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.08] text-zinc-200"
-                      }`}
-                    >
-                      <FlipVertical className="w-3.5 h-3.5" /> Flip V
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-3 pt-2 border-t border-white/[0.07]">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-300 font-medium">Color Adjustments</span>
+                <div className="space-y-2.5 pt-2 border-t border-white/[0.07]">
+                  <div className="flex justify-between items-center text-[11px] font-medium text-zinc-300">
+                    <span>Color Adjust</span>
                     <button
                       type="button"
                       onClick={() => {
                         setBrightness(0);
                         setContrast(1);
                         setSaturation(1);
+                        setGamma(1);
+                        setTemperature(0);
+                        setTint(0);
+                        setHueDeg(0);
+                        setShadowsWarm(0);
+                        setHighlightsWarm(0);
+                        setLutCubePath("");
                       }}
-                      className="text-[10px] text-zinc-400 hover:text-zinc-200 flex items-center gap-1"
+                      className="text-[10px] text-zinc-500 hover:text-zinc-200 flex items-center gap-0.5"
                     >
-                      <RotateCcw className="w-3 h-3" /> Reset
+                      <RotateCcw className="w-2.5 h-2.5" /> Reset
                     </button>
                   </div>
-                  <LabeledSlider
-                    label="Brightness"
-                    value={brightness}
-                    min={-0.4}
-                    max={0.4}
-                    step={0.02}
-                    formatValue={(v) => `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`}
-                    onChange={setBrightness}
-                  />
-                  <LabeledSlider
-                    label="Contrast"
-                    value={contrast}
-                    min={0.5}
-                    max={1.8}
-                    step={0.05}
-                    formatValue={(v) => `${Math.round(v * 100)}%`}
-                    onChange={setContrast}
-                  />
-                  <LabeledSlider
-                    label="Saturation"
-                    value={saturation}
-                    min={0}
-                    max={2.2}
-                    step={0.05}
-                    formatValue={(v) => `${Math.round(v * 100)}%`}
-                    onChange={setSaturation}
-                  />
-                </div>
-              </>
-            )}
-
-            {inspectorTab === "audio" && (
-              <>
-                {audioTracks.length === 0 ? (
-                  <div className="p-4 rounded-xl bg-white/[0.03] border border-white/[0.07] text-center text-zinc-400">
-                    No audio tracks found in this recording.
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.07]">
-                      <div>
-                        <div className="font-medium text-zinc-200">
-                          {allLinked ? "Audio Linked to Video" : "Audio Unlinked (Independent)"}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 mt-0.5">
-                          Unlink to trim or edit tracks separately
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={toggleAllLinked}
-                        className={`flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-medium border transition-colors ${
-                          allLinked
-                            ? "bg-white/[0.06] border-white/[0.1] text-zinc-200"
-                            : "bg-amber-500/20 border-amber-500/40 text-amber-300"
-                        }`}
-                      >
-                        {allLinked ? <Link2 className="w-3.5 h-3.5" /> : <Unlink2 className="w-3.5 h-3.5" />}
-                        {allLinked ? "Unlink" : "Link"}
-                      </button>
-                    </div>
-
-                    <div className="flex gap-1">
-                      {audioTracks.map((t, i) => (
-                        <button
-                          key={t.stream_index}
-                          type="button"
-                          onClick={() => setSelectedAudioIdx(i)}
-                          className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-medium border truncate transition-colors ${
-                            selectedAudioIdx === i
-                              ? "bg-[var(--recora-accent, #e11d48)] border-[var(--recora-accent, #e11d48)] text-white"
-                              : "bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.08]"
-                          }`}
-                        >
-                          {t.title}
-                        </button>
-                      ))}
-                    </div>
-
-                    {activeAudioTrack && (
-                      <div className="space-y-3 p-3 rounded-xl bg-white/[0.03] border border-white/[0.07]">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-zinc-100">{activeAudioTrack.title}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateAudioTrack(selectedAudioIdx, { muted: !activeAudioTrack.muted })
-                            }
-                            className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium ${
-                              activeAudioTrack.muted
-                                ? "bg-red-500/20 text-red-300 border border-red-500/40"
-                                : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                            }`}
-                          >
-                            {activeAudioTrack.muted ? (
-                              <>
-                                <VolumeX className="w-3 h-3" /> Muted
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3 h-3" /> Active
-                              </>
-                            )}
-                          </button>
-                        </div>
-
-                        <LabeledSlider
-                          label="Volume"
-                          value={activeAudioTrack.volume}
-                          min={0}
-                          max={2}
-                          step={0.05}
-                          formatValue={(v) => `${Math.round(v * 100)}%`}
-                          onChange={(val) => updateAudioTrack(selectedAudioIdx, { volume: val })}
-                        />
-
-                        <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                          <div className="flex items-center justify-between">
-                            <span className="flex items-center gap-1.5 text-zinc-200">
-                              <Sparkles className="w-3.5 h-3.5 text-sky-400" /> Noise Removal
-                            </span>
-                            <ToggleSwitch
-                              checked={activeAudioTrack.noise_remove}
-                              onChange={(v) => updateAudioTrack(selectedAudioIdx, { noise_remove: v })}
-                            />
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-zinc-200">Auto Loudness</span>
-                            <ToggleSwitch
-                              checked={activeAudioTrack.normalize}
-                              onChange={(v) => updateAudioTrack(selectedAudioIdx, { normalize: v })}
-                            />
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-zinc-200">Remove Silence</span>
-                            <ToggleSwitch
-                              checked={activeAudioTrack.remove_silence}
-                              onChange={(v) => updateAudioTrack(selectedAudioIdx, { remove_silence: v })}
-                            />
-                          </div>
-                        </div>
-
-                        <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                          <LabeledSlider
-                            label="Fade In"
-                            value={activeAudioTrack.fade_in}
-                            min={0}
-                            max={5}
-                            step={0.1}
-                            formatValue={(v) => `${v.toFixed(1)}s`}
-                            onChange={(val) => updateAudioTrack(selectedAudioIdx, { fade_in: val })}
-                          />
-                          <LabeledSlider
-                            label="Fade Out"
-                            value={activeAudioTrack.fade_out}
-                            min={0}
-                            max={5}
-                            step={0.1}
-                            formatValue={(v) => `${v.toFixed(1)}s`}
-                            onChange={(val) => updateAudioTrack(selectedAudioIdx, { fade_out: val })}
-                          />
-                        </div>
-
-                        {!activeAudioTrack.linked && (
-                          <div className="space-y-2 pt-2 border-t border-amber-500/20">
-                            <div className="text-[10px] font-medium text-amber-300">
-                              Independent Track Trim (Unlinked)
-                            </div>
-                            <LabeledSlider
-                              label="Start"
-                              value={activeAudioTrack.trim_start}
-                              min={0}
-                              max={Math.max(0.2, activeAudioTrack.trim_end - 0.2)}
-                              step={0.1}
-                              formatValue={(v) => formatTimecode(v)}
-                              onChange={(val) => updateAudioTrack(selectedAudioIdx, { trim_start: val })}
-                            />
-                            <LabeledSlider
-                              label="End"
-                              value={activeAudioTrack.trim_end}
-                              min={Math.min(duration, activeAudioTrack.trim_start + 0.2)}
-                              max={duration}
-                              step={0.1}
-                              formatValue={(v) => formatTimecode(v)}
-                              onChange={(val) => updateAudioTrack(selectedAudioIdx, { trim_end: val })}
-                            />
-                          </div>
-                        )}
-
-                        <div className="pt-2 border-t border-white/[0.06] flex gap-1.5">
-                          <button
-                            type="button"
-                            disabled={extractingTrack !== null}
-                            onClick={() => handleExtractTrack(activeAudioTrack.stream_index, "mp3")}
-                            className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] font-medium text-zinc-200 disabled:opacity-40"
-                          >
-                            {extractingTrack === activeAudioTrack.stream_index ? "..." : "Extract MP3"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={extractingTrack !== null}
-                            onClick={() => handleExtractTrack(activeAudioTrack.stream_index, "wav")}
-                            className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] font-medium text-zinc-200 disabled:opacity-40"
-                          >
-                            Extract WAV
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Auto Audio Ducking & Background Music */}
-                    <div className="space-y-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.07]">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-[11px] font-medium text-zinc-200">Auto Audio Ducking</div>
-                          <div className="text-[10px] text-zinc-400">Lower PC/music when Mic speaks</div>
-                        </div>
-                        <ToggleSwitch checked={autoDucking} onChange={setAutoDucking} />
-                      </div>
-                      <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
-                        <label className="text-[11px] text-zinc-300 font-medium block">
-                          Background Music Path (.mp3 / .wav)
-                        </label>
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            value={extraAudioPath}
-                            onChange={(e) => setExtraAudioPath(e.target.value)}
-                            placeholder="C:\Music\bg.mp3"
-                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/[0.1] text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--recora-accent,#e11d48)]"
-                          />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const picked = await api.pickMediaFile("audio");
-                                if (picked) setExtraAudioPath(picked);
-                              } catch (err) {
-                                onNotice("error", String(err));
-                              }
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.1] text-[11px] text-zinc-200 shrink-0"
-                          >
-                            Browse
-                          </button>
-                        </div>
-                        {extraAudioPath.trim() && (
-                          <LabeledSlider
-                            label="Music Volume"
-                            value={extraAudioVolume}
-                            min={0}
-                            max={1.5}
-                            step={0.05}
-                            formatValue={(v) => `${Math.round(v * 100)}%`}
-                            onChange={setExtraAudioVolume}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </>
-            )}
-
-            {inspectorTab === "overlay" && (
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <label className="text-zinc-300 font-medium block">Text / Watermark Overlay</label>
-                  <input
-                    type="text"
-                    value={watermarkText}
-                    onChange={(e) => setWatermarkText(e.target.value)}
-                    placeholder="e.g. @yourchannel or Recora"
-                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/[0.1] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--recora-accent, #e11d48)]"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <span className="text-zinc-300 font-medium block">Position</span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[
-                      { id: "top-left", label: "Top Left" },
-                      { id: "top-right", label: "Top Right" },
-                      { id: "bottom-left", label: "Bottom Left" },
-                      { id: "bottom-right", label: "Bottom Right" },
-                    ].map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setWatermarkPos(p.id)}
-                        className={`py-1.5 rounded-lg border text-[11px] font-medium ${
-                          watermarkPos === p.id
-                            ? "bg-[var(--recora-accent, #e11d48)] border-[var(--recora-accent, #e11d48)] text-white"
-                            : "bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.08]"
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Timed Text Titles */}
-                <div className="pt-2.5 border-t border-white/[0.07] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-300 font-medium">Timed Titles</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTimedTexts((prev) => [
-                          ...prev,
-                          {
-                            id: makeClipId(),
-                            text: "New Title",
-                            x_pct: 0.5,
-                            y_pct: 0.85,
-                            start: Number(currentTime.toFixed(1)),
-                            end: Math.min(duration, Number((currentTime + 3).toFixed(1))),
-                            font_size: 28,
-                          },
-                        ])
-                      }
-                      className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-[10px] text-zinc-100"
-                    >
-                      + Add Title
-                    </button>
-                  </div>
-                  {timedTexts.map((tt) => (
-                    <div
-                      key={tt.id}
-                      className="p-2 rounded-lg bg-white/[0.03] border border-white/[0.07] space-y-1.5"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={tt.text}
-                          onChange={(e) =>
-                            setTimedTexts((prev) =>
-                              prev.map((x) => (x.id === tt.id ? { ...x, text: e.target.value } : x))
-                            )
-                          }
-                          className="flex-1 px-2 py-1 rounded bg-black/40 border border-white/[0.1] text-[11px] text-zinc-100"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setTimedTexts((prev) => prev.filter((x) => x.id !== tt.id))}
-                          className="p-1 text-zinc-400 hover:text-red-400"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
-                        <span>{formatTimecode(tt.start)} → {formatTimecode(tt.end)}</span>
-                        <span>{tt.font_size}px</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Blur / Privacy Regions */}
-                <div className="pt-2.5 border-t border-white/[0.07] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-300 font-medium">Blur / Privacy Boxes</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setBlurRegions((prev) => [
-                          ...prev,
-                          {
-                            id: makeClipId(),
-                            x_pct: 0.35,
-                            y_pct: 0.35,
-                            w_pct: 0.28,
-                            h_pct: 0.16,
-                            start: Number(currentTime.toFixed(1)),
-                            end: Math.min(duration, Number((currentTime + 4).toFixed(1))),
-                            strength: 18,
-                          },
-                        ])
-                      }
-                      className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-[10px] text-zinc-100"
-                    >
-                      + Add Blur
-                    </button>
-                  </div>
-                  {blurRegions.map((br) => (
-                    <div
-                      key={br.id}
-                      className="p-2 rounded-lg bg-white/[0.03] border border-white/[0.07] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between text-[10px] font-mono text-zinc-300">
-                        <span>{formatTimecode(br.start)} → {formatTimecode(br.end)}</span>
-                        <button
-                          type="button"
-                          onClick={() => setBlurRegions((prev) => prev.filter((x) => x.id !== br.id))}
-                          className="text-zinc-400 hover:text-red-400"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <LabeledSlider
-                        label="Blur Strength"
-                        value={br.strength}
-                        min={6}
-                        max={30}
-                        step={2}
-                        formatValue={(v) => `${v}px`}
-                        onChange={(v) =>
-                          setBlurRegions((prev) =>
-                            prev.map((x) => (x.id === br.id ? { ...x, strength: v } : x))
-                          )
-                        }
-                      />
-                    </div>
-                  ))}
-                </div>
-
-                {/* Click-to-Zoom Keyframes */}
-                <div className="pt-2.5 border-t border-white/[0.07] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-300 font-medium">Zoom Keyframes</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setZoomKeyframes((prev) => [
-                          ...prev,
-                          {
-                            id: makeClipId(),
-                            start: Number(currentTime.toFixed(1)),
-                            end: Math.min(duration, Number((currentTime + 3).toFixed(1))),
-                            scale: 1.5,
-                            x_pct: 0.5,
-                            y_pct: 0.5,
-                          },
-                        ])
-                      }
-                      className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-[10px] text-zinc-100"
-                    >
-                      + Add Zoom
-                    </button>
-                  </div>
-                  {zoomKeyframes.map((zk) => (
-                    <div
-                      key={zk.id}
-                      className="p-2 rounded-lg bg-white/[0.03] border border-white/[0.07] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between text-[10px] font-mono text-zinc-300">
-                        <span>{formatTimecode(zk.start)} → {formatTimecode(zk.end)}</span>
-                        <button
-                          type="button"
-                          onClick={() => setZoomKeyframes((prev) => prev.filter((x) => x.id !== zk.id))}
-                          className="text-zinc-400 hover:text-red-400"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <LabeledSlider
-                        label="Zoom Scale"
-                        value={zk.scale}
-                        min={1.1}
-                        max={2.5}
-                        step={0.1}
-                        formatValue={(v) => `${v.toFixed(1)}×`}
-                        onChange={(v) =>
-                          setZoomKeyframes((prev) =>
-                            prev.map((x) => (x.id === zk.id ? { ...x, scale: v } : x))
-                          )
-                        }
-                      />
-                    </div>
-                  ))}
-                </div>
-
-                {/* SRT Subtitle Burn-In */}
-                <div className="pt-2.5 border-t border-white/[0.07] space-y-1.5">
-                  <label className="text-zinc-300 font-medium block">
-                    Subtitle Burn-In (`.srt` path)
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={srtPath}
-                      onChange={(e) => setSrtPath(e.target.value)}
-                      placeholder="C:\Videos\captions.srt"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/[0.1] text-[11px] text-zinc-100 placeholder:text-zinc-500"
-                    />
+                  <LabeledSlider label="Brightness" value={brightness} min={-0.4} max={0.4} step={0.02} formatValue={(v) => `${Math.round(v * 100)}%`} onChange={setBrightness} />
+                  <LabeledSlider label="Contrast" value={contrast} min={0.5} max={1.8} step={0.05} formatValue={(v) => `${Math.round(v * 100)}%`} onChange={setContrast} />
+                  <LabeledSlider label="Saturation" value={saturation} min={0} max={2.2} step={0.05} formatValue={(v) => `${Math.round(v * 100)}%`} onChange={setSaturation} />
+                  <LabeledSlider label="Gamma (Lumetri)" value={gamma} min={0.5} max={2.0} step={0.05} formatValue={(v) => v.toFixed(2)} onChange={setGamma} />
+                  <LabeledSlider label="Temperature" value={temperature} min={-1} max={1} step={0.05} formatValue={(v) => (v > 0 ? `Warm +${Math.round(v * 100)}` : v < 0 ? `Cool ${Math.round(v * 100)}` : "Neutral")} onChange={setTemperature} />
+                  <LabeledSlider label="Tint (Green/Mag)" value={tint} min={-1} max={1} step={0.05} formatValue={(v) => (v > 0 ? `Mag +${Math.round(v * 100)}` : v < 0 ? `Grn ${Math.round(v * 100)}` : "0")} onChange={setTint} />
+                  <LabeledSlider label="Hue Rotate" value={hueDeg} min={-180} max={180} step={2} formatValue={(v) => `${v}°`} onChange={setHueDeg} />
+                  <LabeledSlider label="Shadows Balance" value={shadowsWarm} min={-1} max={1} step={0.05} formatValue={(v) => (v > 0 ? `Warm +${Math.round(v * 100)}` : v < 0 ? `Teal ${Math.round(v * 100)}` : "0")} onChange={setShadowsWarm} />
+                  <LabeledSlider label="Highlights Balance" value={highlightsWarm} min={-1} max={1} step={0.05} formatValue={(v) => (v > 0 ? `Gold +${Math.round(v * 100)}` : v < 0 ? `Cool ${Math.round(v * 100)}` : "0")} onChange={setHighlightsWarm} />
+                  <div className="pt-2 border-t border-white/[0.06] space-y-1">
+                    <div className="text-[10px] font-semibold text-zinc-300">3D LUT (`.cube` file)</div>
                     <button
                       type="button"
                       onClick={async () => {
                         try {
-                          const picked = await api.pickMediaFile("srt");
-                          if (picked) setSrtPath(picked);
+                          const p = await api.pickMediaFile("lut");
+                          if (p) setLutCubePath(p);
                         } catch (err) {
                           onNotice("error", String(err));
                         }
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.1] text-[11px] text-zinc-200 shrink-0"
+                      className="w-full py-1.5 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[10px] text-zinc-200 flex items-center justify-center gap-1"
                     >
-                      Browse
+                      <FolderOpen className="w-3 h-3" /> Import `.cube` LUT
                     </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {inspectorTab === "export" && (
-              <div className="space-y-3">
-                <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2">
-                  <div className="text-zinc-200 font-medium">Summary</div>
-                  <div className="flex justify-between text-zinc-400">
-                    <span>Kept Clips</span>
-                    <span className="text-zinc-100 font-mono">
-                      {clips.filter((c) => !c.deleted).length} / {clips.length}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-zinc-400">
-                    <span>Output Duration</span>
-                    <span className="text-zinc-100 font-mono">{formatTimecode(outputDuration)}</span>
-                  </div>
-                  <div className="flex justify-between text-zinc-400">
-                    <span>Active Audio Tracks</span>
-                    <span className="text-zinc-100 font-mono">
-                      {audioTracks.filter((t) => !t.muted).length}
-                    </span>
-                  </div>
-                </div>
-
-                {audioTracks.length > 1 && (
-                  <div className="flex items-center justify-between p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.07]">
-                    <div>
-                      <div className="text-zinc-200 font-medium">Keep Separate Tracks</div>
-                      <div className="text-[10px] text-zinc-400">
-                        Preserve PC & Mic as separate MP4 tracks
+                    {lutCubePath && (
+                      <div className="flex items-center justify-between text-[9px] text-amber-300">
+                        <span className="truncate">{lutCubePath.split(/[\\/]/).pop()}</span>
+                        <button type="button" onClick={() => setLutCubePath("")} className="text-zinc-500 hover:text-red-400">Clear</button>
                       </div>
-                    </div>
-                    <ToggleSwitch
-                      checked={keepSeparateTracks}
-                      onChange={setKeepSeparateTracks}
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
-                  <span className="text-zinc-300 font-medium block">Project Draft (Save & Resume)</span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const draft = {
-                            clips,
-                            globalSpeed,
-                            cropAspect,
-                            rotation,
-                            flipH,
-                            flipV,
-                            brightness,
-                            contrast,
-                            saturation,
-                            watermarkText,
-                            watermarkPos,
-                            blurRegions,
-                            timedTexts,
-                            zoomKeyframes,
-                            srtPath,
-                            extraAudioPath,
-                            extraAudioVolume,
-                            autoDucking,
-                          };
-                          localStorage.setItem(draftStorageKey, JSON.stringify(draft));
-                          onNotice("success", "Editor draft saved locally.");
-                        } catch (e) {
-                          onNotice("error", `Failed saving draft: ${String(e)}`);
-                        }
-                      }}
-                      className="py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-zinc-200 font-medium"
-                    >
-                      Save Draft
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const raw = localStorage.getItem(draftStorageKey);
-                          if (!raw) {
-                            onNotice("info", "No saved draft found for this video.");
-                            return;
-                          }
-                          const d = JSON.parse(raw);
-                          if (Array.isArray(d.clips) && d.clips.length > 0) setClips(d.clips);
-                          if (typeof d.globalSpeed === "number") setGlobalSpeed(d.globalSpeed);
-                          if (d.cropAspect) setCropAspect(d.cropAspect);
-                          if (typeof d.rotation === "number") setRotation(d.rotation);
-                          if (typeof d.flipH === "boolean") setFlipH(d.flipH);
-                          if (typeof d.flipV === "boolean") setFlipV(d.flipV);
-                          if (typeof d.brightness === "number") setBrightness(d.brightness);
-                          if (typeof d.contrast === "number") setContrast(d.contrast);
-                          if (typeof d.saturation === "number") setSaturation(d.saturation);
-                          if (typeof d.watermarkText === "string") setWatermarkText(d.watermarkText);
-                          if (d.watermarkPos) setWatermarkPos(d.watermarkPos);
-                          if (Array.isArray(d.blurRegions)) setBlurRegions(d.blurRegions);
-                          if (Array.isArray(d.timedTexts)) setTimedTexts(d.timedTexts);
-                          if (Array.isArray(d.zoomKeyframes)) setZoomKeyframes(d.zoomKeyframes);
-                          if (typeof d.srtPath === "string") setSrtPath(d.srtPath);
-                          if (typeof d.extraAudioPath === "string") setExtraAudioPath(d.extraAudioPath);
-                          if (typeof d.extraAudioVolume === "number") setExtraAudioVolume(d.extraAudioVolume);
-                          if (typeof d.autoDucking === "boolean") setAutoDucking(d.autoDucking);
-                          onNotice("success", "Draft loaded! Ready to continue editing.");
-                        } catch (e) {
-                          onNotice("error", `Failed loading draft: ${String(e)}`);
-                        }
-                      }}
-                      className="py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-zinc-200 font-medium"
-                    >
-                      Load Draft
-                    </button>
+                    )}
                   </div>
                 </div>
-
-                <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
-                  <span className="text-zinc-300 font-medium block">Export Frame as Image</span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={capturingFrame}
-                      onClick={() => handleExportFrame("png")}
-                      className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-zinc-200 font-medium disabled:opacity-40"
-                    >
-                      <Camera className="w-3.5 h-3.5" /> Save PNG
-                    </button>
-                    <button
-                      type="button"
-                      disabled={capturingFrame}
-                      onClick={() => handleExportFrame("jpg")}
-                      className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-zinc-200 font-medium disabled:opacity-40"
-                    >
-                      <Camera className="w-3.5 h-3.5" /> Save JPG
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleExportVideo}
-                  disabled={exporting || loading}
-                  className="w-full py-2.5 rounded-xl bg-[var(--recora-accent, #e11d48)] hover:opacity-90 text-white font-semibold flex items-center justify-center gap-2 transition-opacity disabled:opacity-50"
-                >
-                  {exporting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Rendering Offline...
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4" /> Render & Save Edited Video
-                    </>
-                  )}
-                </button>
               </div>
             )}
           </div>
-        </div>
+        </aside>
       </div>
 
-      {/* Bottom Interactive Multi-Track Timeline */}
-      <div className="h-60 border-t border-white/[0.1] bg-[#0c0d11] flex flex-col shrink-0">
+      {/* CAPCUT-STYLE MULTI-TRACK TIMELINE */}
+      <section className="h-[250px] border-t border-white/[0.1] bg-[#0e0f14] flex flex-col shrink-0">
         {/* Timeline Toolbar */}
-        <div className="h-10 px-3 border-b border-white/[0.07] bg-[#111217] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-1.5">
+        <div className="h-9 px-3 border-b border-white/[0.07] bg-[#15161c] flex items-center justify-between shrink-0 text-xs">
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={handleUndo} disabled={history.length === 0} className="p-1.5 rounded hover:bg-white/10 disabled:opacity-30 text-zinc-200" title="Undo (Ctrl+Z)">
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button type="button" onClick={handleRedo} disabled={future.length === 0} className="p-1.5 rounded hover:bg-white/10 disabled:opacity-30 text-zinc-200" title="Redo (Ctrl+Y)">
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <div className="h-4 w-px bg-white/10 mx-1" />
             <button
               type="button"
-              onClick={handleSplitAtPlayhead}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-zinc-100"
+              onClick={handleSplit}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#00c4cc]/15 hover:bg-[#00c4cc]/25 border border-[#00c4cc]/40 text-[#3ce3ea] font-semibold"
               title="Split clip at playhead (S)"
             >
-              <Scissors className="w-3.5 h-3.5 text-[var(--recora-accent, #e11d48)]" />
-              <span>Split (S)</span>
+              <Scissors className="w-3.5 h-3.5" /> Split (S)
             </button>
             <button
               type="button"
               onClick={handleDeleteSelected}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-red-500/20 border border-white/[0.08] hover:border-red-500/40 text-xs font-medium text-zinc-200 hover:text-red-300"
-              title="Delete / Toggle selected clip (Del)"
+              className="flex items-center gap-1 px-2 py-1 rounded hover:bg-red-500/20 text-zinc-300 hover:text-red-300"
+              title="Delete / Restore selected item (Del)"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{selectedClip?.deleted ? "Restore" : "Delete"}</span>
+              <Trash2 className="w-3.5 h-3.5" /> Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!selectedClip) return;
+                const idx = clips.findIndex((c) => c.id === selectedClip.id);
+                if (idx === -1) return;
+                const dup: VideoClip = { ...selectedClip, id: makeId("c"), deleted: false };
+                const next = [...clips.slice(0, idx + 1), dup, ...clips.slice(idx + 1)];
+                pushClips(next);
+                setSelection({ kind: "clip", id: dup.id });
+                onNotice("info", "Duplicated selected clip.");
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded hover:bg-white/10 text-zinc-300"
+              title="Duplicate selected clip"
+            >
+              <Plus className="w-3.5 h-3.5 text-emerald-400" /> Dup
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!selectedClip) return;
+                setClips((p) => p.map((c) => (c.id === selectedClip.id ? { ...c, freeze_duration: Math.min(5, (c.freeze_duration || 0) + 1) } : c)));
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded hover:bg-white/10 text-zinc-300"
+              title="Freeze end frame (+1s)"
+            >
+              <Snowflake className="w-3.5 h-3.5 text-sky-400" /> Freeze
             </button>
             {deletedCount > 0 && (
               <button
                 type="button"
-                onClick={handleRestoreAll}
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[11px] font-medium text-amber-300"
+                onClick={() => pushClips(clips.map((c) => ({ ...c, deleted: false })))}
+                className="px-2 py-1 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px]"
               >
-                <RotateCcw className="w-3 h-3" /> Restore All ({deletedCount})
+                Restore ({deletedCount})
               </button>
             )}
-            <div className="h-4 w-px bg-white/[0.1] mx-1" />
+            <div className="h-4 w-px bg-white/10 mx-1" />
             <button
               type="button"
               onClick={toggleAllLinked}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium ${
                 allLinked
-                  ? "bg-white/[0.05] border-white/[0.08] text-zinc-200 hover:bg-white/[0.1]"
+                  ? "bg-white/[0.04] border-white/10 text-zinc-300 hover:bg-white/10"
                   : "bg-amber-500/20 border-amber-500/40 text-amber-300"
               }`}
-              title="Link or Unlink audio tracks from video cuts"
+              title="Link / Unlink Audio tracks"
             >
               {allLinked ? <Link2 className="w-3.5 h-3.5" /> : <Unlink2 className="w-3.5 h-3.5" />}
               <span>{allLinked ? "Linked" : "Unlinked"}</span>
@@ -1820,63 +2298,50 @@ export const VideoEditorModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-1.5 text-zinc-400">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
-              className="p-1 rounded hover:bg-white/[0.08] hover:text-white"
-              title="Zoom out"
-            >
+            <button type="button" onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))} className="p-1 rounded hover:bg-white/10 hover:text-white">
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] font-mono w-10 text-center">{zoom.toFixed(1)}×</span>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(4, Number((z + 0.5).toFixed(1))))}
-              className="p-1 rounded hover:bg-white/[0.08] hover:text-white"
-              title="Zoom in"
-            >
+            <span className="font-mono text-[10px] w-8 text-center">{zoom.toFixed(1)}×</span>
+            <button type="button" onClick={() => setZoom((z) => Math.min(5, Number((z + 0.5).toFixed(1))))} className="p-1 rounded hover:bg-white/10 hover:text-white">
               <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button type="button" onClick={() => setZoom(1)} className="px-1.5 py-0.5 rounded hover:bg-white/10 text-[10px] text-zinc-300">
+              Fit
             </button>
           </div>
         </div>
 
-        {/* Tracks Area */}
+        {/* Track Headers + Scrollable Lanes */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
-          {/* Left Track Headers */}
-          <div className="w-36 border-r border-white/[0.08] bg-[#101116] flex flex-col shrink-0">
-            <div className="h-6 border-b border-white/[0.06]" />
-            <div className="h-14 px-2.5 border-b border-white/[0.06] flex items-center gap-2 text-xs text-zinc-200 font-medium">
-              <Film className="w-3.5 h-3.5 text-[var(--recora-accent, #e11d48)] shrink-0" />
-              <span className="truncate">V1 Video</span>
+          {/* Headers */}
+          <div className="w-36 border-r border-white/[0.08] bg-[#121318] flex flex-col shrink-0">
+            <div className="h-5 border-b border-white/[0.06]" />
+            <div className="h-7 px-2 border-b border-white/[0.05] flex items-center gap-1.5 text-[10px] text-purple-300 font-medium">
+              <Type className="w-3 h-3" /> Text ({timedTexts.length})
+            </div>
+            <div className="h-7 px-2 border-b border-white/[0.05] flex items-center gap-1.5 text-[10px] text-sky-300 font-medium">
+              <Sparkles className="w-3 h-3" /> FX ({blurRegions.length + zoomKeyframes.length})
+            </div>
+            <div className="h-12 px-2 border-b border-white/[0.06] flex items-center gap-1.5 text-[11px] text-zinc-100 font-semibold">
+              <Film className="w-3.5 h-3.5 text-[#00c4cc]" /> V1 Video
             </div>
             {audioTracks.map((t, i) => (
               <div
                 key={t.stream_index}
-                onClick={() => {
-                  setSelectedAudioIdx(i);
-                  setInspectorTab("audio");
-                }}
-                className={`h-12 px-2 border-b border-white/[0.06] flex items-center justify-between gap-1 cursor-pointer transition-colors ${
-                  selectedAudioIdx === i ? "bg-white/[0.05]" : "hover:bg-white/[0.03]"
+                onClick={() => setSelection({ kind: "audio", idx: i })}
+                className={`h-9 px-2 border-b border-white/[0.05] flex items-center justify-between gap-1 cursor-pointer ${
+                  selection?.kind === "audio" && selection.idx === i ? "bg-white/[0.07]" : "hover:bg-white/[0.03]"
                 }`}
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Music className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span className="text-[11px] text-zinc-200 truncate" title={t.title}>
-                    A{i + 1} {t.title}
-                  </span>
-                </div>
-                <div className="flex items-center gap-0.5 shrink-0">
+                <span className="text-[10px] text-emerald-300 truncate">{t.title}</span>
+                <div className="flex items-center shrink-0">
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      updateAudioTrack(i, { linked: !t.linked });
+                      setAudioTracks((p) => p.map((x, idx) => (idx === i ? { ...x, linked: !x.linked } : x)));
                     }}
-                    className={`p-1 rounded ${
-                      t.linked ? "text-zinc-500 hover:text-zinc-200" : "text-amber-400"
-                    }`}
-                    title={t.linked ? "Unlink track" : "Link track"}
+                    className={`p-0.5 rounded ${t.linked ? "text-zinc-500 hover:text-white" : "text-amber-400"}`}
                   >
                     {t.linked ? <Link2 className="w-3 h-3" /> : <Unlink2 className="w-3 h-3" />}
                   </button>
@@ -1884,172 +2349,439 @@ export const VideoEditorModal: React.FC<Props> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      updateAudioTrack(i, { muted: !t.muted });
+                      setAudioTracks((p) => p.map((x, idx) => (idx === i ? { ...x, muted: !x.muted } : x)));
                     }}
-                    className={`p-1 rounded ${
-                      t.muted ? "text-red-400" : "text-zinc-400 hover:text-white"
-                    }`}
-                    title={t.muted ? "Unmute" : "Mute"}
+                    className={`p-0.5 rounded ${t.muted ? "text-red-400" : "text-zinc-400 hover:text-white"}`}
                   >
                     {t.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
                   </button>
                 </div>
               </div>
             ))}
+            {extraAudioPath && (
+              <div className="h-8 px-2 border-b border-white/[0.05] flex items-center gap-1.5 text-[10px] text-violet-300">
+                <Music className="w-3 h-3 shrink-0" />
+                <span className="truncate">Music</span>
+              </div>
+            )}
           </div>
 
-          {/* Right Scrollable Lanes */}
-          <div ref={timelineScrollRef} className="flex-1 overflow-x-auto overflow-y-hidden relative">
-            <div style={{ width: `${zoom * 100}%`, minWidth: "100%" }} className="relative h-full">
-              {/* Time Ruler */}
-              <div
-                ref={rulerRef}
-                onMouseDown={(e) => {
-                  setDraggingPlayhead(true);
-                  updateTimeFromClientX(e.clientX);
-                }}
-                className="h-6 border-b border-white/[0.08] bg-[#14151b] relative cursor-ew-resize"
-              >
+          {/* Scrollable Timeline Lanes */}
+          <div
+            className="flex-1 overflow-x-auto overflow-y-hidden relative bg-[#0c0d11]"
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                setZoom((z) =>
+                  Math.max(1, Math.min(5, Number((z + (e.deltaY < 0 ? 0.5 : -0.5)).toFixed(1))))
+                );
+              }
+            }}
+          >
+            <div
+              ref={timelineLaneRef}
+              style={{ width: `${zoom * 100}%`, minWidth: "100%" }}
+              className="relative h-full"
+              onMouseDown={(e) => {
+                setScrubbing(true);
+                updatePlayheadFromClientX(e.clientX);
+              }}
+            >
+              {/* Ruler + In/Out Work Area Marker */}
+              <div className="h-5 border-b border-white/[0.08] bg-[#16171d] relative cursor-ew-resize">
+                {markIn !== null && markOut !== null && markOut > markIn && (
+                  <div
+                    style={{
+                      left: `${(markIn / duration) * 100}%`,
+                      width: `${((markOut - markIn) / duration) * 100}%`,
+                    }}
+                    className="absolute inset-y-0 bg-[#00c4cc]/25 border-x-2 border-[#00c4cc] pointer-events-none"
+                  />
+                )}
                 {Array.from({ length: tickCount + 1 }).map((_, i) => {
                   const pct = (i / tickCount) * 100;
-                  const t = (i / tickCount) * duration;
                   return (
-                    <div
-                      key={i}
-                      style={{ left: `${pct}%` }}
-                      className="absolute top-0 bottom-0 flex flex-col justify-between pointer-events-none"
-                    >
-                      <span className="text-[9px] font-mono text-zinc-500 pl-1 pt-0.5 whitespace-nowrap">
-                        {formatTimecode(t)}
+                    <div key={i} style={{ left: `${pct}%` }} className="absolute top-0 bottom-0 pointer-events-none">
+                      <span className="text-[9px] font-mono text-zinc-500 pl-1 whitespace-nowrap">
+                        {formatTimecode((i / tickCount) * duration)}
                       </span>
-                      <div className="w-px h-1.5 bg-white/20" />
+                      <div className="w-px h-1.5 bg-white/20 absolute bottom-0 left-0" />
                     </div>
                   );
                 })}
               </div>
 
-              {/* V1 Video Track Lane */}
-              <div className="h-14 border-b border-white/[0.06] relative bg-[#0e0f14]">
-                {clips.map((clip) => {
-                  const leftPct = (clip.start / Math.max(0.1, duration)) * 100;
-                  const widthPct = ((clip.end - clip.start) / Math.max(0.1, duration)) * 100;
-                  const selected = clip.id === selectedClipId;
+              {/* T: Text Track */}
+              <div className="h-7 border-b border-white/[0.05] relative bg-[#110f17]">
+                {timedTexts.map((t) => {
+                  const isSel = selection?.kind === "text" && selection.id === t.id;
                   return (
                     <div
-                      key={clip.id}
-                      onClick={(e) => {
+                      key={t.id}
+                      onMouseDown={(e) => {
                         e.stopPropagation();
-                        setSelectedClipId(clip.id);
+                        setSelection({ kind: "text", id: t.id });
+                        setTlDrag({ kind: "text-move", id: t.id, startX: e.clientX, origStart: t.start, origEnd: t.end });
                       }}
-                      style={{ left: `${leftPct}%`, width: `${Math.max(0.5, widthPct)}%` }}
-                      className={`absolute top-1 bottom-1 rounded-md overflow-hidden border transition-all cursor-pointer ${
-                        clip.deleted
-                          ? "border-red-500/40 bg-red-950/30 opacity-40"
-                          : selected
-                          ? "border-[var(--recora-accent, #e11d48)] ring-1 ring-[var(--recora-accent, #e11d48)]/60 bg-zinc-800"
-                          : "border-white/[0.15] bg-zinc-800/80 hover:border-white/30"
+                      style={{ left: `${(t.start / duration) * 100}%`, width: `${Math.max(1.5, ((t.end - t.start) / duration) * 100)}%` }}
+                      className={`absolute top-1 bottom-1 rounded px-2 flex items-center cursor-move text-[9px] font-medium text-white truncate border ${
+                        isSel ? "bg-purple-600/90 border-white" : "bg-purple-600/60 border-purple-400/50"
                       }`}
                     >
-                      {info && info.filmstrip.length > 0 && !clip.deleted && (
-                        <div className="absolute inset-0 flex opacity-70 pointer-events-none">
-                          {info.filmstrip.map((src, fIdx) => (
-                            <img
-                              key={fIdx}
-                              src={src}
-                              alt=""
-                              className="h-full flex-1 object-cover min-w-0"
-                              draggable={false}
-                            />
-                          ))}
-                        </div>
-                      )}
-                      <div className="relative z-10 h-full flex items-end justify-between px-1.5 pb-1 bg-gradient-to-t from-black/70 via-transparent to-transparent">
-                        <span className="text-[10px] font-mono text-white drop-shadow truncate">
-                          {clip.deleted ? "CUT" : formatTimecode(clip.end - clip.start)}
-                        </span>
-                        {clip.speed !== 1 && !clip.deleted && (
-                          <span className="text-[9px] font-mono px-1 rounded bg-black/60 text-sky-300">
-                            {clip.speed.toFixed(1)}×
-                          </span>
-                        )}
-                      </div>
+                      <div
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          setTlDrag({ kind: "text-start", id: t.id, startX: e.clientX, origStart: t.start, origEnd: t.end });
+                        }}
+                        className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/30 rounded-l"
+                      />
+                      <span className="truncate mx-1">{t.text}</span>
+                      <div
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          setTlDrag({ kind: "text-end", id: t.id, startX: e.clientX, origStart: t.start, origEnd: t.end });
+                        }}
+                        className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/30 rounded-r"
+                      />
                     </div>
                   );
                 })}
               </div>
 
-              {/* Audio Track Lanes */}
+              {/* FX: Blur + Zoom Track */}
+              <div className="h-7 border-b border-white/[0.05] relative bg-[#0e1318]">
+                {blurRegions.map((b) => {
+                  const isSel = selection?.kind === "blur" && selection.id === b.id;
+                  return (
+                    <div
+                      key={b.id}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setSelection({ kind: "blur", id: b.id });
+                        setTlDrag({ kind: "blur-move", id: b.id, startX: e.clientX, origStart: b.start, origEnd: b.end });
+                      }}
+                      style={{ left: `${(b.start / duration) * 100}%`, width: `${Math.max(1.5, ((b.end - b.start) / duration) * 100)}%` }}
+                      className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center cursor-move text-[9px] font-bold text-zinc-950 truncate border ${
+                        isSel ? "bg-sky-400 border-white" : "bg-sky-500/70 border-sky-300/60"
+                      }`}
+                    >
+                      <div onMouseDown={(e) => { e.stopPropagation(); setTlDrag({ kind: "blur-start", id: b.id, startX: e.clientX, origStart: b.start, origEnd: b.end }); }} className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-black/25 rounded-l" />
+                      <span className="truncate mx-1">BLUR</span>
+                      <div onMouseDown={(e) => { e.stopPropagation(); setTlDrag({ kind: "blur-end", id: b.id, startX: e.clientX, origStart: b.start, origEnd: b.end }); }} className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-black/25 rounded-r" />
+                    </div>
+                  );
+                })}
+                {zoomKeyframes.map((z) => {
+                  const isSel = selection?.kind === "zoom" && selection.id === z.id;
+                  return (
+                    <div
+                      key={z.id}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setSelection({ kind: "zoom", id: z.id });
+                        setTlDrag({ kind: "zoom-move", id: z.id, startX: e.clientX, origStart: z.start, origEnd: z.end });
+                      }}
+                      style={{ left: `${(z.start / duration) * 100}%`, width: `${Math.max(1.5, ((z.end - z.start) / duration) * 100)}%` }}
+                      className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center cursor-move text-[9px] font-bold text-zinc-950 truncate border ${
+                        isSel ? "bg-amber-400 border-white" : "bg-amber-500/75 border-amber-300/60"
+                      }`}
+                    >
+                      <div onMouseDown={(e) => { e.stopPropagation(); setTlDrag({ kind: "zoom-start", id: z.id, startX: e.clientX, origStart: z.start, origEnd: z.end }); }} className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-black/25 rounded-l" />
+                      <span className="truncate mx-1">{z.scale.toFixed(1)}×</span>
+                      <div onMouseDown={(e) => { e.stopPropagation(); setTlDrag({ kind: "zoom-end", id: z.id, startX: e.clientX, origStart: z.start, origEnd: z.end }); }} className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-black/25 rounded-r" />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* V1: Video Track with Sequential Sliced Filmstrip + Edge Trim Handles */}
+              <div className="h-12 border-b border-white/[0.06] relative bg-[#0c0d11]">
+                {(() => {
+                  const totalClipSpan = Math.max(
+                    duration,
+                    clips.reduce((acc, c) => acc + Math.max(0.1, c.end - c.start), 0)
+                  );
+                  let cursor = 0;
+                  return clips.map((clip) => {
+                    const segDur = Math.max(0.1, clip.end - clip.start);
+                    const segStart = cursor;
+                    cursor += segDur;
+                    const isSel = selection?.kind === "clip" && selection.id === clip.id;
+                    const leftPct = (segStart / totalClipSpan) * 100;
+                    const widthPct = Math.max(0.8, (segDur / totalClipSpan) * 100);
+                    const sliceRatio = Math.max(0.01, segDur / Math.max(0.1, duration));
+                    return (
+                      <div
+                        key={clip.id}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          setCtxMenu(null);
+                          setSelection({ kind: "clip", id: clip.id });
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const localRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                          seekTo(clip.start + localRatio * segDur);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSelection({ kind: "clip", id: clip.id });
+                          setCtxMenu({ x: e.clientX, y: e.clientY, clipId: clip.id });
+                        }}
+                        style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                        className={`absolute top-0.5 bottom-0.5 rounded overflow-hidden border transition ${
+                          clip.deleted
+                            ? "border-red-500/50 bg-red-950/40 opacity-45"
+                            : isSel
+                            ? "border-[#00c4cc] ring-1 ring-[#00c4cc] bg-zinc-800"
+                            : "border-white/20 bg-zinc-800 hover:border-white/40"
+                        }`}
+                      >
+                        {!clip.deleted && info && info.filmstrip.length > 0 && (
+                          <div
+                            className="absolute inset-y-0 flex pointer-events-none opacity-80"
+                            style={{
+                              width: `${100 / sliceRatio}%`,
+                              left: `${-(clip.start / segDur) * 100}%`,
+                            }}
+                          >
+                            {info.filmstrip.map((src, fIdx) => (
+                              <img key={fIdx} src={src} alt="" decoding="async" className="h-full flex-1 object-cover min-w-0" draggable={false} />
+                            ))}
+                          </div>
+                        )}
+                        {!clip.deleted && (
+                          <>
+                            <div
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                setSelection({ kind: "clip", id: clip.id });
+                                setTlDrag({ kind: "clip-start", id: clip.id, startX: e.clientX, origStart: clip.start, origEnd: clip.end });
+                              }}
+                              className="absolute left-0 top-0 bottom-0 w-2 bg-[#00c4cc]/80 hover:bg-[#00c4cc] cursor-ew-resize z-20"
+                            />
+                            <div
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                setSelection({ kind: "clip", id: clip.id });
+                                setTlDrag({ kind: "clip-end", id: clip.id, startX: e.clientX, origStart: clip.start, origEnd: clip.end });
+                              }}
+                              className="absolute right-0 top-0 bottom-0 w-2 bg-[#00c4cc]/80 hover:bg-[#00c4cc] cursor-ew-resize z-20"
+                            />
+                          </>
+                        )}
+                        <div className="relative z-10 h-full px-2.5 flex items-end justify-between pb-0.5 bg-gradient-to-t from-black/75 via-transparent to-transparent pointer-events-none">
+                          <span className="text-[9px] font-mono text-white">
+                            {clip.deleted ? "CUT (Deleted)" : formatTimecode(segDur)}
+                          </span>
+                          <div className="flex gap-1">
+                            {clip.reverse && <span className="text-[8px] px-1 rounded bg-purple-500/70 text-white">REV</span>}
+                            {(clip.freeze_duration || 0) > 0 && (
+                              <span className="text-[8px] px-1 rounded bg-sky-500/70 text-white">+{clip.freeze_duration}s</span>
+                            )}
+                            {clip.speed !== 1 && (
+                              <span className="text-[8px] px-1 rounded bg-black/70 text-[#3ce3ea]">{clip.speed.toFixed(1)}×</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              {/* A1 / A2: Real Waveform Audio Tracks */}
               {audioTracks.map((t, i) => {
-                const startPct = t.linked ? 0 : (t.trim_start / Math.max(0.1, duration)) * 100;
-                const endPct = t.linked ? 100 : (t.trim_end / Math.max(0.1, duration)) * 100;
+                const startPct = t.linked ? 0 : (t.trim_start / duration) * 100;
+                const endPct = t.linked ? 100 : (t.trim_end / duration) * 100;
+                const isSel = selection?.kind === "audio" && selection.idx === i;
                 return (
                   <div
                     key={t.stream_index}
-                    onClick={() => {
-                      setSelectedAudioIdx(i);
-                      setInspectorTab("audio");
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setSelection({ kind: "audio", idx: i });
+                      updatePlayheadFromClientX(e.clientX);
                     }}
-                    className={`h-12 border-b border-white/[0.06] relative cursor-pointer ${
-                      i === 0 ? "bg-[#0d1412]" : "bg-[#0d1118]"
-                    }`}
+                    className="h-9 border-b border-white/[0.05] relative bg-[#0c1312]"
                   >
                     <div
-                      style={{
-                        left: `${startPct}%`,
-                        width: `${Math.max(1, endPct - startPct)}%`,
-                      }}
-                      className={`absolute top-1 bottom-1 rounded-md border overflow-hidden flex items-center px-1 gap-px ${
+                      style={{ left: `${startPct}%`, width: `${Math.max(1, endPct - startPct)}%` }}
+                      className={`absolute top-0.5 bottom-0.5 rounded border overflow-hidden flex items-center px-1 gap-px ${
                         t.muted
                           ? "opacity-25 border-white/10 bg-zinc-900"
+                          : isSel
+                          ? "border-[#00c4cc] bg-emerald-500/15"
                           : i === 0
-                          ? "border-emerald-500/35 bg-emerald-500/10"
-                          : "border-sky-500/35 bg-sky-500/10"
+                          ? "border-emerald-500/40 bg-emerald-500/10"
+                          : "border-sky-500/40 bg-sky-500/10"
                       }`}
                     >
+                      {!t.linked && (
+                        <>
+                          <div
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              setTlDrag({ kind: "audio-start", id: String(i), startX: e.clientX, origStart: t.trim_start, origEnd: t.trim_end });
+                            }}
+                            className="absolute left-0 top-0 bottom-0 w-2 bg-amber-400 cursor-ew-resize z-20"
+                          />
+                          <div
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              setTlDrag({ kind: "audio-end", id: String(i), startX: e.clientX, origStart: t.trim_start, origEnd: t.trim_end });
+                            }}
+                            className="absolute right-0 top-0 bottom-0 w-2 bg-amber-400 cursor-ew-resize z-20"
+                          />
+                        </>
+                      )}
                       {t.waveform.map((peak, bIdx) => (
                         <div
                           key={bIdx}
-                          style={{ height: `${Math.max(10, Math.round(peak * 86))}%` }}
-                          className={`flex-1 rounded-full ${
-                            i === 0 ? "bg-emerald-400/75" : "bg-sky-400/75"
-                          }`}
+                          style={{ height: `${Math.max(12, Math.round(peak * 86))}%` }}
+                          className={`flex-1 rounded-full ${i === 0 ? "bg-emerald-400/80" : "bg-sky-400/80"}`}
                         />
                       ))}
-                      <div className="absolute top-0.5 right-1 flex gap-1 pointer-events-none">
-                        {t.noise_remove && (
-                          <span className="text-[8px] font-mono px-1 rounded bg-sky-500/30 text-sky-200">
-                            NR
-                          </span>
-                        )}
-                        {!t.linked && (
-                          <span className="text-[8px] font-mono px-1 rounded bg-amber-500/30 text-amber-200">
-                            UNLINKED
-                          </span>
-                        )}
-                      </div>
                     </div>
                   </div>
                 );
               })}
 
-              {/* Vertical Playhead Line */}
-              <div
-                style={{ left: `${playheadPct}%` }}
-                className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--recora-accent, #e11d48)] z-30"
-              >
-                <div className="w-2.5 h-2.5 -ml-[4.5px] rounded-b-sm bg-[var(--recora-accent, #e11d48)] shadow" />
+              {/* Extra Background Music Track Lane */}
+              {extraAudioPath && (
+                <div className="h-8 border-b border-white/[0.05] relative bg-[#120e1b]">
+                  <div className="absolute inset-x-0 top-1 bottom-1 rounded border border-violet-400/50 bg-violet-500/20 px-2 flex items-center text-[10px] text-violet-200 truncate">
+                    ♫ {extraAudioPath.split(/[\\/]/).pop()} ({Math.round(extraAudioVolume * 100)}%)
+                  </div>
+                </div>
+              )}
+
+              {/* Hidden synced background music preview audio */}
+              {bgAudioSrc && <audio ref={bgAudioRef} src={bgAudioSrc} loop className="hidden" />}
+
+              {/* Playhead */}
+              <div style={{ left: `${playheadPct}%` }} className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-white z-30 will-change-[left]">
+                <div className="w-2.5 h-3 -ml-[4.5px] rounded-b bg-white shadow" />
               </div>
 
               {loading && (
-                <div className="absolute inset-0 bg-black/55 flex items-center justify-center gap-2 text-xs text-zinc-300 z-40">
-                  <Loader2 className="w-4 h-4 animate-spin text-[var(--recora-accent, #e11d48)]" />
-                  <span>Loading timeline filmstrip & waveforms...</span>
+                <div className="pointer-events-none absolute top-1.5 right-2 px-2 py-0.5 rounded-full bg-black/75 border border-white/15 flex items-center gap-1.5 text-[10px] text-zinc-300 z-40">
+                  <Loader2 className="w-3 h-3 animate-spin text-[#00c4cc]" />
+                  <span>Loading waveforms...</span>
                 </div>
               )}
             </div>
           </div>
         </div>
-      </div>
+      </section>
+
+      {/* Keyboard Shortcuts Cheat-Sheet */}
+      {showShortcuts && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setShowShortcuts(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-xl bg-[#16171d] border border-white/15 p-4 shadow-2xl space-y-2 text-xs"
+          >
+            <div className="flex items-center justify-between font-semibold text-zinc-100 pb-1 border-b border-white/10">
+              <span>Studio Editor Shortcuts</span>
+              <button type="button" onClick={() => setShowShortcuts(false)} className="text-zinc-400 hover:text-white">✕</button>
+            </div>
+            {[
+              ["Space", "Play / Pause"],
+              ["S", "Split clip at playhead"],
+              ["Del / Backspace", "Delete / Restore selected"],
+              ["← / →", "Step frame (-0.1s / +0.1s)"],
+              ["[ / ]", "Jump Prev / Next split cut"],
+              ["I / O", "Set Work Area IN / OUT"],
+              ["M", "Mute / Unmute all audio"],
+              ["F", "Fit timeline zoom (1×)"],
+              ["Ctrl + Wheel", "Zoom timeline in / out"],
+              ["Ctrl + Z / Y", "Undo / Redo"],
+            ].map(([k, d]) => (
+              <div key={k} className="flex items-center justify-between py-0.5">
+                <span className="text-zinc-300">{d}</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-[#3ce3ea]">
+                  {k}
+                </kbd>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Right-Click Clip Context Menu */}
+      {ctxMenu && (
+        <div
+          className="fixed inset-0 z-50"
+          onClick={() => setCtxMenu(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setCtxMenu(null);
+          }}
+        >
+          <div
+            style={{ left: Math.min(ctxMenu.x, window.innerWidth - 180), top: Math.min(ctxMenu.y, window.innerHeight - 200) }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed w-44 rounded-lg bg-[#1b1c23] border border-white/15 shadow-2xl py-1 text-xs text-zinc-200"
+          >
+            <button
+              type="button"
+              onClick={() => { handleSplit(); setCtxMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
+            >
+              <span>Split at Playhead</span>
+              <span className="text-[10px] text-zinc-500">S</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const idx = clips.findIndex((c) => c.id === ctxMenu.clipId);
+                if (idx !== -1) {
+                  const dup: VideoClip = { ...clips[idx], id: makeId("c"), deleted: false };
+                  pushClips([...clips.slice(0, idx + 1), dup, ...clips.slice(idx + 1)]);
+                }
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10"
+            >
+              Duplicate Clip
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setClips((p) => p.map((c) => (c.id === ctxMenu.clipId ? { ...c, reverse: !c.reverse } : c)));
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10"
+            >
+              Toggle Reverse
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setClips((p) =>
+                  p.map((c) => (c.id === ctxMenu.clipId ? { ...c, freeze_duration: Math.min(5, (c.freeze_duration || 0) + 1) } : c))
+                );
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10"
+            >
+              Freeze End (+1s)
+            </button>
+            <div className="my-1 border-t border-white/10" />
+            <button
+              type="button"
+              onClick={() => { handleDeleteSelected(); setCtxMenu(null); }}
+              className="w-full px-3 py-1.5 text-left hover:bg-red-500/20 text-red-300 flex items-center justify-between"
+            >
+              <span>Delete / Restore</span>
+              <span className="text-[10px] text-red-400/70">Del</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

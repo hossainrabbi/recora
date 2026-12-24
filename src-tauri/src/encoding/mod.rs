@@ -1792,6 +1792,16 @@ pub struct EditorAudioTrackConfig {
     pub trim_start: f64,
     pub trim_end: f64,
     pub linked: bool,
+    #[serde(default)]
+    pub voice_fx: String, // "none" | "deep" | "chipmunk" | "echo" | "bass"
+    #[serde(default)]
+    pub eq_low_db: f32,
+    #[serde(default)]
+    pub eq_mid_db: f32,
+    #[serde(default)]
+    pub eq_high_db: f32,
+    #[serde(default)]
+    pub limiter_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1823,6 +1833,46 @@ pub struct TimelineEditProject {
     pub extra_audio_volume: f32,
     #[serde(default)]
     pub auto_ducking: bool,
+    #[serde(default)]
+    pub video_fade_in: f64,
+    #[serde(default)]
+    pub video_fade_out: f64,
+    #[serde(default)]
+    pub vignette: bool,
+    #[serde(default)]
+    pub sharpen: bool,
+    #[serde(default)]
+    pub film_grain: bool,
+    #[serde(default)]
+    pub chroma_key_enabled: bool,
+    #[serde(default)]
+    pub chroma_key_color: String,
+    #[serde(default)]
+    pub chroma_key_similarity: f32,
+    #[serde(default)]
+    pub transition_style: String, // "none" | "fade" | "dissolve" | "wipeleft" | "slideleft"
+    #[serde(default)]
+    pub overlay_image_path: Option<String>,
+    #[serde(default)]
+    pub overlay_image_pos: Option<String>,
+    #[serde(default)]
+    pub overlay_image_scale: f32,
+    #[serde(default)]
+    pub gamma: f32, // 0.5 .. 2.0 (default 1.0)
+    #[serde(default)]
+    pub temperature: f32, // -1.0 (cool) .. 1.0 (warm)
+    #[serde(default)]
+    pub export_crf: u32, // 14 (Master), 18 (High), 20 (Standard), 26 (Small)
+    #[serde(default)]
+    pub tint: f32, // -1.0 (green) .. 1.0 (magenta)
+    #[serde(default)]
+    pub hue_deg: f32, // -180 .. 180
+    #[serde(default)]
+    pub shadows_warm: f32, // -1.0 .. 1.0
+    #[serde(default)]
+    pub highlights_warm: f32, // -1.0 .. 1.0
+    #[serde(default)]
+    pub lut_cube_path: Option<String>,
 }
 
 fn default_music_vol() -> f32 {
@@ -1870,7 +1920,7 @@ fn extract_audio_waveform(
             "-ac",
             "1",
             "-ar",
-            "800",
+            "400",
             "-f",
             "s16le",
             "pipe:1",
@@ -1926,7 +1976,7 @@ fn extract_filmstrip_data_urls(
     count: usize,
 ) -> Vec<String> {
     use base64::Engine;
-    let count = count.clamp(4, 16);
+    let count = count.clamp(4, 8);
     let dur = duration.max(0.5);
     let temp_dir = std::env::temp_dir().join(format!("recora_strip_{}", uuid::Uuid::new_v4()));
     if fs::create_dir_all(&temp_dir).is_err() {
@@ -1935,7 +1985,7 @@ fn extract_filmstrip_data_urls(
 
     let fps = (count as f64 / dur).max(0.05);
     let out_pattern = temp_dir.join("f_%02d.jpg");
-    let vf = format!("fps={:.4},scale=144:-2", fps);
+    let vf = format!("fps={:.4},scale=96:-2", fps);
 
     let status = Command::new(ffmpeg_path)
         .args([
@@ -1943,6 +1993,8 @@ fn extract_filmstrip_data_urls(
             "-hide_banner",
             "-loglevel",
             "error",
+            "-threads",
+            "2",
             "-i",
             &source_path.to_string_lossy(),
             "-vf",
@@ -1950,7 +2002,7 @@ fn extract_filmstrip_data_urls(
             "-frames:v",
             &count.to_string(),
             "-q:v",
-            "7",
+            "10",
             &out_pattern.to_string_lossy(),
         ])
         .creation_flags(CREATE_NO_WINDOW)
@@ -2061,7 +2113,7 @@ pub fn probe_video_editor_info(source_path: &Path) -> Result<VideoEditorInfo, St
                                         &ffmpeg_path,
                                         source_path,
                                         a_idx,
-                                        96,
+                                        64,
                                     );
                                     audio_streams.push(EditorAudioStreamInfo {
                                         stream_index: a_idx,
@@ -2082,7 +2134,7 @@ pub fn probe_video_editor_info(source_path: &Path) -> Result<VideoEditorInfo, St
         }
     }
 
-    let filmstrip = extract_filmstrip_data_urls(&ffmpeg_path, source_path, duration.max(1.0), 12);
+    let filmstrip = extract_filmstrip_data_urls(&ffmpeg_path, source_path, duration.max(1.0), 8);
 
     Ok(VideoEditorInfo {
         duration_seconds: duration.max(0.1),
@@ -2233,11 +2285,39 @@ pub fn export_timeline_edit(
     let br = project.brightness.clamp(-0.5, 0.5);
     let ct = project.contrast.clamp(0.5, 2.0);
     let sat = project.saturation.clamp(0.0, 2.5);
-    if br.abs() > 0.01 || (ct - 1.0).abs() > 0.01 || (sat - 1.0).abs() > 0.01 {
+    let gm = if project.gamma > 0.1 { project.gamma.clamp(0.5, 2.0) } else { 1.0 };
+    if br.abs() > 0.01 || (ct - 1.0).abs() > 0.01 || (sat - 1.0).abs() > 0.01 || (gm - 1.0).abs() > 0.01 {
         v_fx.push(format!(
-            "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
-            br, ct, sat
+            "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}:gamma={:.3}",
+            br, ct, sat, gm
         ));
+    }
+    let temp = project.temperature.clamp(-1.0, 1.0);
+    let tint = project.tint.clamp(-1.0, 1.0);
+    let sh_w = project.shadows_warm.clamp(-1.0, 1.0);
+    let hi_w = project.highlights_warm.clamp(-1.0, 1.0);
+    if temp.abs() > 0.04 || tint.abs() > 0.04 || sh_w.abs() > 0.04 || hi_w.abs() > 0.04 {
+        let rs = (sh_w * 0.18).clamp(-0.3, 0.3);
+        let bs = (-sh_w * 0.18).clamp(-0.3, 0.3);
+        let rm = (temp * 0.16 + tint * 0.08).clamp(-0.3, 0.3);
+        let gm = (-tint * 0.14).clamp(-0.3, 0.3);
+        let bm = (-temp * 0.16 + tint * 0.08).clamp(-0.3, 0.3);
+        let rh = (hi_w * 0.18).clamp(-0.3, 0.3);
+        let bh = (-hi_w * 0.18).clamp(-0.3, 0.3);
+        v_fx.push(format!(
+            "colorbalance=rs={:.2}:bs={:.2}:rm={:.2}:gm={:.2}:bm={:.2}:rh={:.2}:bh={:.2}",
+            rs, bs, rm, gm, bm, rh, bh
+        ));
+    }
+    if project.hue_deg.abs() > 1.0 {
+        v_fx.push(format!("hue=h={:.1}", project.hue_deg.clamp(-180.0, 180.0)));
+    }
+    if let Some(ref lut_p) = project.lut_cube_path {
+        let trimmed = lut_p.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+            let escaped = trimmed.replace('\\', "/").replace(':', "\\:");
+            v_fx.push(format!("lut3d=file='{}'", escaped));
+        }
     }
     if let Some(ref text) = project.watermark_text {
         let cleaned = text.trim();
@@ -2302,6 +2382,34 @@ pub fn export_timeline_edit(
                 cx, cy
             ));
         }
+    }
+
+    // Visual effects: Vignette, Sharpen, Film Grain, Chroma Key, Fade In/Out
+    if project.vignette {
+        v_fx.push("vignette=PI/4".to_string());
+    }
+    if project.sharpen {
+        v_fx.push("unsharp=5:5:1.0:5:5:0.0".to_string());
+    }
+    if project.film_grain {
+        v_fx.push("noise=alls=12:allf=t+u".to_string());
+    }
+    if project.chroma_key_enabled {
+        let col = project.chroma_key_color.trim().trim_start_matches('#');
+        let hex = if col.len() == 6 { col } else { "00ff00" };
+        let sim = project.chroma_key_similarity.clamp(0.05, 0.5);
+        v_fx.push(format!("chromakey=0x{}:{:.2}:0.10", hex, sim));
+    }
+    if project.video_fade_in > 0.05 {
+        v_fx.push(format!("fade=t=in:st=0:d={:.2}", project.video_fade_in.min(5.0)));
+    }
+    if project.video_fade_out > 0.05 && total_out_duration > project.video_fade_out + 0.1 {
+        let st = (total_out_duration - project.video_fade_out).max(0.0);
+        v_fx.push(format!("fade=t=out:st={:.2}:d={:.2}", st, project.video_fade_out.min(5.0)));
+    }
+    // Transition style micro-fade polish when multiple clips exist
+    if kept_clips.len() > 1 && project.transition_style != "none" && !project.transition_style.is_empty() && project.video_fade_in < 0.05 {
+        v_fx.push("fade=t=in:st=0:d=0.35".to_string());
     }
 
     v_fx.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string());
@@ -2400,6 +2508,25 @@ pub fn export_timeline_edit(
         if track.normalize {
             a_fx.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
         }
+        match track.voice_fx.as_str() {
+            "deep" => a_fx.push("asetrate=48000*0.80,aresample=48000,atempo=1.25".to_string()),
+            "chipmunk" => a_fx.push("asetrate=48000*1.32,aresample=48000,atempo=0.76".to_string()),
+            "echo" => a_fx.push("aecho=0.8:0.88:220:0.4".to_string()),
+            "bass" => a_fx.push("bass=g=8:f=110".to_string()),
+            _ => {}
+        }
+        if track.eq_low_db.abs() > 0.2 {
+            a_fx.push(format!("equalizer=f=120:width_type=o:width=1.5:g={:.1}", track.eq_low_db.clamp(-12.0, 12.0)));
+        }
+        if track.eq_mid_db.abs() > 0.2 {
+            a_fx.push(format!("equalizer=f=1000:width_type=o:width=1.5:g={:.1}", track.eq_mid_db.clamp(-12.0, 12.0)));
+        }
+        if track.eq_high_db.abs() > 0.2 {
+            a_fx.push(format!("equalizer=f=8000:width_type=o:width=1.5:g={:.1}", track.eq_high_db.clamp(-12.0, 12.0)));
+        }
+        if track.limiter_enabled {
+            a_fx.push("alimiter=limit=0.95".to_string());
+        }
         if track.fade_in > 0.05 {
             a_fx.push(format!("afade=t=in:st=0:d={:.2}", track.fade_in.min(10.0)));
         }
@@ -2439,6 +2566,27 @@ pub fn export_timeline_edit(
         out_audio_labels.push(("amusic".to_string(), "Background Music".to_string()));
     }
 
+    let has_overlay_img = project
+        .overlay_image_path
+        .as_deref()
+        .map(|p| !p.trim().is_empty() && Path::new(p.trim()).is_file())
+        .unwrap_or(false);
+
+    if has_overlay_img {
+        let img_idx = if has_extra_music { 2 } else { 1 };
+        let img_scale = project.overlay_image_scale.clamp(0.05, 0.5);
+        let (ox, oy) = match project.overlay_image_pos.as_deref().unwrap_or("top-right") {
+            "top-left" => ("24", "24"),
+            "bottom-left" => ("24", "H-h-24"),
+            "bottom-right" => ("W-w-24", "H-h-24"),
+            _ => ("W-w-24", "24"),
+        };
+        filters.push(format!(
+            "[{}:v][vout]scale2ref=w=iw*{:.2}:h=ow/mdar[logo][vref];[vref][logo]overlay={}:{}[vfinal]",
+            img_idx, img_scale, ox, oy
+        ));
+    }
+
     let mut args: Vec<String> = vec![
         "-y".to_string(),
         "-hide_banner".to_string(),
@@ -2457,11 +2605,19 @@ pub fn export_timeline_edit(
         }
     }
 
+    if let Some(ref img_p) = project.overlay_image_path {
+        if has_overlay_img {
+            args.push("-i".to_string());
+            args.push(img_p.trim().to_string());
+        }
+    }
+
+    let final_v_lbl = if has_overlay_img { "[vfinal]" } else { "[vout]" };
     args.extend([
         "-filter_complex".to_string(),
         filters.join(";"),
         "-map".to_string(),
-        "[vout]".to_string(),
+        final_v_lbl.to_string(),
     ]);
 
     if out_audio_labels.len() > 1 && project.auto_ducking {
@@ -2496,13 +2652,18 @@ pub fn export_timeline_edit(
         }
     }
 
+    let crf_val = if project.export_crf >= 12 && project.export_crf <= 32 {
+        project.export_crf.to_string()
+    } else {
+        "20".to_string()
+    };
     args.extend([
         "-c:v".to_string(),
         "libx264".to_string(),
         "-preset".to_string(),
         "fast".to_string(),
         "-crf".to_string(),
-        "20".to_string(),
+        crf_val,
         "-pix_fmt".to_string(),
         "yuv420p".to_string(),
     ]);

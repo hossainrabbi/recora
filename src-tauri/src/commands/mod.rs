@@ -446,6 +446,10 @@ pub async fn pick_media_file(filter_kind: String) -> Result<Option<String>, Stri
     {
         let (title, filter) = if filter_kind.eq_ignore_ascii_case("srt") {
             ("Select Subtitle File (.srt)", "Subtitle Files (*.srt)|*.srt|All Files (*.*)|*.*")
+        } else if filter_kind.eq_ignore_ascii_case("lut") {
+            ("Select 3D LUT File (.cube)", "3D LUT Files (*.cube;*.3dl)|*.cube;*.3dl|All Files (*.*)|*.*")
+        } else if filter_kind.eq_ignore_ascii_case("image") {
+            ("Select Image / Logo Overlay", "Image Files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*")
         } else {
             (
                 "Select Background Audio File",
@@ -476,6 +480,55 @@ pub async fn pick_media_file(filter_kind: String) -> Result<Option<String>, Stri
     {
         let _ = filter_kind;
         Err("Native file picker dialog is currently supported on Windows only; paste the file path directly.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn generate_tts_voiceover(
+    state: State<'_, AppState>,
+    text: String,
+    rate: i32,
+) -> Result<String, String> {
+    let cleaned = text.trim();
+    if cleaned.is_empty() {
+        return Err("Enter some text to generate voiceover audio.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let settings = state.storage.load_settings();
+        let out_dir = PathBuf::from(&settings.output_directory);
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("Cannot access output folder: {}", e))?;
+        let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let out_path = out_dir.join(format!("Recora_Voiceover_{}.wav", stamp));
+        let safe_text = cleaned.replace('\'', "''");
+        let safe_out = out_path.to_string_lossy().replace('\'', "''");
+        let clamped_rate = rate.clamp(-6, 6);
+
+        let ps_script = format!(
+            "Add-Type -AssemblyName System.Speech; \
+             $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+             $s.Rate = {}; \
+             $s.SetOutputToWaveFile('{}'); \
+             $s.Speak('{}'); \
+             $s.Dispose()",
+            clamped_rate, safe_out, safe_text
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &ps_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed generating voiceover: {}", e))?;
+        if !out.status.success() || !out_path.is_file() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("TTS failed: {}", stderr.trim()));
+        }
+        Ok(out_path.to_string_lossy().to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, rate);
+        Err("Offline System.Speech TTS is currently available on Windows only.".to_string())
     }
 }
 

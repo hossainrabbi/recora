@@ -2876,6 +2876,8 @@ export const App: React.FC = () => {
       {trimTarget && (
         <VideoEditorModal
           recording={trimTarget}
+          allRecordings={recordings}
+          onSwitchRecording={(rec) => setTrimTarget(rec)}
           onClose={() => setTrimTarget(null)}
           onExported={(saved) => {
             setRecordings((prev) => [saved, ...prev]);
