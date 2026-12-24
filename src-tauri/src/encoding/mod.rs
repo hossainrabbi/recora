@@ -36,6 +36,10 @@ static CACHED_CAPABILITIES: parking_lot::Mutex<Option<EncoderCapabilities>> =
 /// Broadcast loudness. `loudnorm` upsamples to 192 kHz internally, so bring the rate back down.
 const LOUDNORM: &str = "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000";
 
+/// Always encode AAC in stereo: the encoder in FFmpeg 9.1 loops forever on a mono 192 kbps track
+/// when sound starts after a couple of seconds of silence.
+const AAC_CHANNELS: &str = "2";
+
 /// Peak limiter for summed tracks; `level=0` keeps it from re-amplifying quiet audio.
 const MIX_LIMITER: &str = "alimiter=limit=0.95:level=0";
 
@@ -708,10 +712,16 @@ pub fn finalize_recording_mux_tracks_ext(
         args.extend(["-c:v".into(), "copy".into()]);
 
         let clamped_bitrate = format!("{}k", audio_bitrate_kbps.clamp(64, 320));
+        let pad = probe_media(temp_video_path)
+            .ok()
+            .filter(|m| m.duration > 0.0)
+            .map(|m| pad_to(m.duration));
         for (idx, (_, title)) in valid_tracks.iter().enumerate() {
             args.extend([
                 format!("-c:a:{}", idx),
                 "aac".into(),
+                format!("-ac:a:{}", idx),
+                AAC_CHANNELS.into(),
                 format!("-b:a:{}", idx),
                 clamped_bitrate.clone(),
                 format!("-metadata:s:a:{}", idx),
@@ -728,13 +738,14 @@ pub fn finalize_recording_mux_tracks_ext(
             if normalize_audio {
                 filters.push(LOUDNORM);
             }
-            // Pad short audio with silence so `-shortest` ends at the last video frame instead of
-            // cutting video off whenever an audio track is a little shorter.
-            filters.push("apad");
-            args.extend([format!("-filter:a:{}", idx), filters.join(",")]);
+            // Give audio exactly the picture's length: a shorter track must not cut video off.
+            if let Some(pad) = &pad {
+                filters.push(pad);
+            }
+            if !filters.is_empty() {
+                args.extend([format!("-filter:a:{}", idx), filters.join(",")]);
+            }
         }
-
-        args.push("-shortest".into());
     } else {
         args.extend(["-c:v".into(), "copy".into()]);
     }
@@ -988,6 +999,8 @@ where
             _ => args.extend([
                 "-c:a".into(),
                 "aac".into(),
+                "-ac".into(),
+                AAC_CHANNELS.into(),
                 "-b:a".into(),
                 format!("{}k", req.audio_bitrate_kbps.clamp(64, 320)),
             ]),
@@ -1531,6 +1544,8 @@ pub fn export_speed_video(
             format!("atempo={:.3}", s),
             "-c:a".into(),
             "aac".into(),
+            "-ac".into(),
+            AAC_CHANNELS.into(),
             "-b:a".into(),
             "192k".into(),
         ]);
@@ -1855,7 +1870,7 @@ pub fn export_remove_silence(source_path: &Path, output_path: &Path) -> Result<u
         .args(&maps)
         .args([
             "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a",
-            "aac", "-b:a", "192k", "-movflags", "+faststart",
+            "aac", "-ac", AAC_CHANNELS, "-b:a", "192k", "-movflags", "+faststart",
         ])
         .arg(output_path)
         .creation_flags(CREATE_NO_WINDOW)
@@ -2420,6 +2435,11 @@ fn amix_filter(labels: &[&str]) -> String {
     )
 }
 
+/// Makes an audio stream exactly `seconds` long, padding with silence or cutting as needed.
+fn pad_to(seconds: f64) -> String {
+    format!("apad=whole_dur={0:.3},atrim=end={0:.3}", seconds)
+}
+
 fn clip_output_speed(clip: &EditorVideoClip, global_speed: f64) -> f64 {
     (clip.speed.clamp(0.5, 2.0) * global_speed).clamp(0.5, 4.0)
 }
@@ -2785,7 +2805,7 @@ pub fn export_timeline_edit(
                 // later clip's audio would play early.
                 let seg_len =
                     clip_play_seconds(clip, global_speed) + clip_freeze_seconds(clip);
-                seg_fx.push_str(&format!(",apad,atrim=end={:.3}", seg_len));
+                seg_fx.push_str(&format!(",{}", pad_to(seg_len)));
                 filters.push(format!(
                     "[0:a:{}]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS{}[{}]",
                     track.stream_index,
@@ -2998,6 +3018,8 @@ pub fn export_timeline_edit(
         args.extend([
             "-c:a".to_string(),
             "aac".to_string(),
+            "-ac".to_string(),
+            AAC_CHANNELS.to_string(),
             "-b:a".to_string(),
             "192k".to_string(),
         ]);
@@ -3061,8 +3083,8 @@ pub fn merge_video_recordings(paths: &[PathBuf], output_path: &Path) -> Result<u
                 amix_filter(&refs)
             };
             graph.push(format!(
-                "{source},aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=end={:.3}[a{i}]",
-                clip.duration
+                "{source},aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,{}[a{i}]",
+                pad_to(clip.duration)
             ));
             concat_inputs.push_str(&format!("[a{i}]"));
         }

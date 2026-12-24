@@ -29,6 +29,7 @@ A reliability release: recordings that could be lost no longer are, and Studio E
 - **Auto-ducking** exports work, and lower the music under speech.
 - Text and watermarks may contain `'`, `:`, `%`, `[ ]` and so on, and Bangla, Hindi and other Indic scripts are displayed properly.
 - Sound stays in sync after freeze frames and is reversed with reversed clips. Mixed tracks keep their loudness.
+- Exports no longer hang on FFmpeg 9.1 when mono sound starts after a silent stretch.
 - Small blur boxes no longer make the export fail. LUT and subtitle files work from any folder.
 - Drafts save every setting, including color, effects and audio.
 
@@ -41,7 +42,7 @@ A reliability release: recordings that could be lost no longer are, and Studio E
 - Settings and the video list are written atomically. An unreadable file is kept as `.corrupt`, and videos on an unplugged drive return when it is reconnected.
 
 ### Added
-- 20 automated tests, most of which render real clips and check the resulting picture and sound.
+- 21 automated tests, most of which render real clips and check the resulting picture and sound.
 
 ---
 

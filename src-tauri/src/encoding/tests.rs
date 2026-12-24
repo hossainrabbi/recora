@@ -351,7 +351,9 @@ fn ducking_lowers_music_under_speech_and_logo_is_overlaid() {
 fn mixing_tracks_keeps_their_loudness() {
     let dir = TempDir::new();
     let (src, out) = (dir.path("src.mp4"), dir.path("out.mp4"));
-    make_clip(&src, "color=black:s=320x180:r=30:d=2", &["sine=r=48000:d=2", "anullsrc=r=48000:cl=mono:d=2"]);
+    // Stereo, like Recora's own recordings.
+    let tone = "sine=r=48000:d=2,aformat=channel_layouts=stereo";
+    make_clip(&src, "color=black:s=320x180:r=30:d=2", &[tone, "anullsrc=r=48000:cl=stereo:d=2"]);
     let mut p = project(vec![clip(0.0, 2.0)], 2);
     p.keep_separate_tracks = false;
     export_timeline_edit(&src, &out, &p).unwrap();
@@ -411,6 +413,32 @@ fn short_audio_does_not_truncate_the_video() {
     ffmpeg(&["-f", "lavfi", "-i", "sine=r=48000:d=1", &audio.to_string_lossy()]);
     finalize_recording_mux_tracks(&video, &[(audio, "Microphone".to_string())], &out, 192).unwrap();
     assert_near(probe_media(&out).unwrap().duration, 3.0, 0.1, "duration");
+}
+
+/// FFmpeg 9.1 hangs on this input unless the audio is encoded in stereo.
+#[test]
+fn mono_sound_after_silence_can_be_exported() {
+    let dir = TempDir::new();
+    let src = dir.path("src.mkv");
+    let tone = "sine=f=440:r=48000:d=4,volume=0:enable='lt(t,2)'";
+    ffmpeg(&[
+        "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=4", "-f", "lavfi", "-i", tone,
+        "-c:a", "pcm_s16le", &src.to_string_lossy(),
+    ]);
+    let request: ExportRequest = serde_json::from_value(serde_json::json!({
+        "source_recording_id": "x", "source_path": src, "export_mode": "compressed",
+        "preset": "balanced", "container": "mp4", "video_codec": "h264", "prefer_hardware": false,
+        "resolution": "source", "fps": 0, "video_bitrate_kbps": 1000, "crf": null,
+        "audio_codec": "aac", "audio_bitrate_kbps": 192, "custom_output_path": null,
+        "duration_seconds": 4.0
+    }))
+    .unwrap();
+    let (out, _) = run_export_job(request, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    assert!(volume_db(&out, 0, 2.2, 3.8) > -30.0);
+
+    let sped_up = dir.path("fast.mp4");
+    export_speed_video(&src, 1.25, true, &sped_up).unwrap();
+    assert_near(probe_media(&sped_up).unwrap().duration, 3.2, 0.1, "duration");
 }
 
 #[test]
