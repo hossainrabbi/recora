@@ -169,8 +169,18 @@ pub struct RecordingItem {
 }
 
 pub fn app_data_dir() -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    #[cfg(target_os = "macos")]
+    let base = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        .unwrap_or_else(|_| std::env::temp_dir());
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let base = std::env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
         .unwrap_or_else(|_| std::env::temp_dir());
     let dir = base.join("Recora");
     let _ = fs::create_dir_all(&dir);
@@ -178,10 +188,18 @@ pub fn app_data_dir() -> PathBuf {
 }
 
 pub fn default_recordings_dir() -> PathBuf {
-    let user_profile = std::env::var("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let videos_dir = user_profile.join("Videos").join("Recora");
+    #[cfg(windows)]
+    let videos_dir = std::env::var("USERPROFILE")
+        .map(|h| PathBuf::from(h).join("Videos").join("Recora"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("Recora"));
+    #[cfg(target_os = "macos")]
+    let videos_dir = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join("Movies").join("Recora"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("Recora"));
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let videos_dir = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join("Videos").join("Recora"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("Recora"));
     if fs::create_dir_all(&videos_dir).is_ok() {
         videos_dir
     } else {

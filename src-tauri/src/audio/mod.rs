@@ -381,6 +381,27 @@ unsafe fn initialize_audio_client_float48k(
     Err("WASAPI endpoint rejected 48kHz float stream initialization.".to_string())
 }
 
+#[cfg(not(windows))]
+pub fn enumerate_audio_devices() -> Vec<AudioDeviceInfo> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn probe_audio_levels(
+    _mic_device_id: Option<&str>,
+    _sys_device_id: Option<&str>,
+    _mic_vol: f32,
+    _sys_vol: f32,
+) -> AudioLevels {
+    AudioLevels {
+        mic_level: 0.0,
+        system_level: 0.0,
+        mic_active: false,
+        system_active: false,
+        warning: None,
+    }
+}
+
 #[cfg(windows)]
 pub fn probe_audio_levels(
     mic_device_id: Option<&str>,
@@ -606,6 +627,7 @@ impl AudioSessionHandle {
         let mut confirmed_system = false;
         let mut confirmed_mic = false;
 
+        #[cfg(windows)]
         let (target_sys_ids, target_mic_ids) = unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if let Ok(enumerator) =
@@ -625,6 +647,11 @@ impl AudioSessionHandle {
             } else {
                 (Vec::new(), Vec::new())
             }
+        };
+        #[cfg(not(windows))]
+        let (target_sys_ids, target_mic_ids): (Vec<String>, Vec<String>) = {
+            let _ = (&preferred_sys_id, &preferred_mic_id);
+            (Vec::new(), Vec::new())
         };
 
         if capture_system {
@@ -846,6 +873,7 @@ impl AudioSessionHandle {
 
 /// Starts a silent shared-mode render client on a loopback endpoint so the Windows WASAPI
 /// audio engine pumps continuous 48kHz timing packets even when no media is playing.
+#[cfg(windows)]
 unsafe fn start_silent_keepalive_renderer(
     device: &IMMDevice,
 ) -> Option<(IAudioClient, IAudioRenderClient, u32)> {
@@ -1357,6 +1385,23 @@ fn run_process_loopback_capture_worker(
     }
 }
 
+#[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
+fn run_wasapi_capture_worker(
+    _is_loopback: bool,
+    _preferred_id: Option<String>,
+    init_tx: crossbeam_channel::Sender<Result<(), String>>,
+    _stop_flag: Arc<AtomicBool>,
+    _clock: Arc<PauseAwareClock>,
+    _sample_queue: Arc<Mutex<VecDeque<f32>>>,
+    _peak_bits: Arc<AtomicU32>,
+    _warning: Arc<Mutex<Option<String>>>,
+    _active_ids: Arc<Mutex<Vec<String>>>,
+) {
+    let _ = init_tx.send(Err("WASAPI audio capture is only available on Windows.".to_string()));
+}
+
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_wasapi_capture_worker(
     is_loopback: bool,

@@ -67,12 +67,12 @@
 
 | Operating System | Architecture | Status | Capture & Audio Stack |
 | :--- | :--- | :--- | :--- |
-| **Windows 11** (All versions) | `x64` (`x86_64`) | **Supported (Primary)** | `Windows.Graphics.Capture` + `D3D11` + `WASAPI` |
-| **Windows 10** (Version 1903 / Build 18362+) | `x64` (`x86_64`) | **Supported** | `Windows.Graphics.Capture` + `D3D11` + `WASAPI` |
-| **macOS** | `x64` / `ARM64` | **Not Currently Supported** | Native macOS capture (`ScreenCaptureKit`) and `CoreAudio` backends are not implemented yet |
-| **Linux** | `x64` / `ARM64` | **Not Currently Supported** | Native Linux capture (`PipeWire` / `XDG Desktop Portal`) and `PulseAudio` backends are not implemented yet |
+| **Windows 11** (All versions) | `x64` (`x86_64`) | **Full Support (Primary)** | `Windows.Graphics.Capture` + `D3D11` + `WASAPI` |
+| **Windows 10** (Version 1903 / Build 18362+) | `x64` (`x86_64`) | **Full Support** | `Windows.Graphics.Capture` + `D3D11` + `WASAPI` |
+| **macOS** (Intel & Apple Silicon) | `x64` / `ARM64` | **Packaging Ready (Beta Setup)** | `.dmg` workflow & storage paths ready; native `ScreenCaptureKit` / `CoreAudio` capture backend pending |
+| **Linux** (Ubuntu / Debian / Arch / etc.) | `x64` (`x86_64`) | **Packaging Ready (Beta Setup)** | `.deb` & `.AppImage` workflow & storage paths ready; native `PipeWire` / `XDG Desktop Portal` capture backend pending |
 
-> **Actual Platform Limitation:** While the React/TypeScript frontend, storage manager, and FFmpeg muxing pipeline are platform-agnostic, the screen capture (`src-tauri/src/capture/mod.rs`) and audio engine (`src-tauri/src/audio/mod.rs`) directly use Windows Win32, Direct3D 11, DXGI, Windows.Graphics.Capture, and WASAPI COM APIs (`#[cfg(windows)]`). Only Windows 10 (1903+) and Windows 11 (64-bit) are supported at this time.
+> **Platform Status Note:** The React/TypeScript frontend, storage paths (`%LOCALAPPDATA%\Recora`, `~/Library/Application Support/Recora`, `~/.local/share/Recora`), and FFmpeg pipeline are cross-platform ready. Native screen and audio capture (`src-tauri/src/capture/mod.rs` and `src-tauri/src/audio/mod.rs`) currently uses Windows APIs (`Win32`, `D3D11`, `Windows.Graphics.Capture`, `WASAPI`). Use **Windows 10/11** for full live screen & audio recording today; macOS and Linux installers are prepared for upcoming native capture backends.
 
 ---
 
@@ -87,20 +87,116 @@ Based on the verified source code in `src-tauri/src/` and `src/`:
 
 ---
 
-## Installation (End Users)
+## Installation (Easy Step-by-Step Guide)
 
-### Step 1: Install FFmpeg (Required for Video Encoding & Export)
-Recora uses an external `ffmpeg.exe` process for video encoding and compression. Open **PowerShell** or **Command Prompt** and run:
+> **Tip:** Always download from the [**GitHub Releases (Latest)**](https://github.com/hossainrabbi/recora/releases/latest) page. If a release was published just a few minutes ago and you only see `Source code (zip)` under **Assets**, wait a few minutes for GitHub Actions to finish attaching the installer files.
+
+---
+
+### Windows 10 / 11 (Full Support — Recommended)
+
+#### Step 1: Install FFmpeg (Required)
+Recora uses FFmpeg to save, mux, and export your videos. Open **PowerShell** or **Command Prompt** and run:
 ```powershell
 winget install Gyan.FFmpeg
 ```
-*(Alternatively, place `ffmpeg.exe` in the same folder as `Recora.exe` or in your system `PATH`.)*
+*(After installing, close and reopen Recora if it was already open. Alternatively, place `ffmpeg.exe` in the same folder as `Recora.exe` or in your system `PATH`.)*
 
-### Step 2: Download & Install Recora
-Download the latest verified Windows installer from the [**GitHub Releases**](https://github.com/hossainrabbi/recora/releases) page:
-- **Recommended Windows Installer (`.exe`)**: `Recora_1.0.0_x64-setup.exe` (NSIS installer)
-- **Enterprise Windows Installer (`.msi`)**: `Recora_1.0.0_x64_en-US.msi`
-- **Portable Executable**: `Recora.exe`
+#### Step 2: Download & Install Recora
+From the [**Releases**](https://github.com/hossainrabbi/recora/releases/latest) page, pick **one** of these options:
+- **Recommended Installer (`.exe`)**: Download `Recora_<version>_x64-setup.exe` → double-click → follow the setup steps.
+- **Enterprise Installer (`.msi`)**: Download `Recora_<version>_x64_en-US.msi` → double-click to install (ideal for managed/IT devices).
+- **Portable (No Install)**: Download `Recora.exe` → put it in any folder → double-click to run directly.
+
+#### First Launch Note (SmartScreen)
+If Windows shows **"Windows protected your PC"** (because community builds are unsigned):
+1. Click **More info**
+2. Click **Run anyway**
+
+#### Where Your Files Are Saved (Windows)
+- **Videos**: `%USERPROFILE%\Videos\Recora`
+- **Settings & Temp Data**: `%LOCALAPPDATA%\Recora`
+
+---
+
+### macOS (Intel & Apple Silicon — Packaging Ready)
+
+> **Heads up:** macOS installer packaging (`.dmg`) is configured via GitHub Actions, while native live screen/audio capture (`ScreenCaptureKit` / `CoreAudio`) is still being implemented. Full recording works on Windows today.
+
+#### Step 1: Install FFmpeg (via Homebrew)
+Open **Terminal** and run:
+```bash
+brew install ffmpeg
+```
+
+#### Step 2: Install the `.dmg`
+1. Download `Recora_<version>_*.dmg` from [**Releases**](https://github.com/hossainrabbi/recora/releases/latest).
+2. Double-click the `.dmg` file to open it.
+3. Drag **Recora** into the **Applications** folder.
+4. Launch **Recora** from **Applications** or Spotlight.
+
+#### First Launch Note (macOS Gatekeeper)
+Because community builds are not Apple-notarized yet, if macOS says *"Recora cannot be opened because the developer cannot be verified"*:
+- **Option A**: Right-click `Recora.app` → click **Open** → click **Open** again.
+- **Option B**: Or run in Terminal:
+  ```bash
+  xattr -cr /Applications/Recora.app
+  ```
+
+#### Where Your Files Are Saved (macOS)
+- **Videos**: `~/Movies/Recora`
+- **Settings & Temp Data**: `~/Library/Application Support/Recora`
+
+---
+
+### Linux (Ubuntu / Debian / Other Distros — Packaging Ready)
+
+> **Heads up:** Linux installer packaging (`.deb` and `.AppImage`) is configured via GitHub Actions, while native live screen/audio capture (`PipeWire` / `XDG Desktop Portal`) is still being implemented. Full recording works on Windows today.
+
+#### Step 1: Install FFmpeg
+Open your terminal and install FFmpeg for your distro:
+```bash
+# Ubuntu / Debian
+sudo apt update && sudo apt install -y ffmpeg
+
+# Fedora
+sudo dnf install -y ffmpeg
+
+# Arch Linux
+sudo pacman -S ffmpeg
+```
+
+#### Step 2: Install Recora (Choose One)
+
+**Option A — Debian / Ubuntu (`.deb`):**
+```bash
+sudo apt install ./Recora_<version>_amd64.deb
+```
+
+**Option B — Any Linux Distro (`.AppImage`, No Install):**
+```bash
+chmod +x Recora_<version>_amd64.AppImage
+./Recora_<version>_amd64.AppImage
+```
+
+#### Where Your Files Are Saved (Linux)
+- **Videos**: `~/Videos/Recora`
+- **Settings & Temp Data**: `~/.local/share/Recora` (or `$XDG_DATA_HOME/Recora`)
+
+---
+
+## Keyboard Shortcuts
+
+You can customize shortcuts anytime in **Settings → Keyboard Shortcuts**:
+
+| Shortcut | Action |
+| :--- | :--- |
+| `F9` | Start / Stop Recording (global) |
+| `F10` | Pause / Resume Recording (global) |
+| `F11` | Push-to-Talk (hold to unmute mic while enabled) |
+| `Esc` | Cancel Area Selection / Close Video Player & Trim Modal |
+
+> **Tip:** To launch Recora with a custom Windows keyboard shortcut, right-click the **Recora** Desktop or Start Menu shortcut → **Properties** → **Shortcut key** (e.g., `Ctrl + Alt + R`) → **OK**.
 
 ---
 
@@ -144,8 +240,8 @@ npm.cmd run tauri build
 ### Building the Windows Installer & Output Locations
 Running `npm.cmd run tauri build` compiles the frontend and Rust backend in release mode and packages both Windows installers automatically:
 - **Standalone Executable**: `src-tauri/target/release/Recora.exe`
-- **NSIS Setup Installer (`.exe`)**: `src-tauri/target/release/bundle/nsis/Recora_1.0.0_x64-setup.exe`
-- **WiX Installer (`.msi`)**: `src-tauri/target/release/bundle/msi/Recora_1.0.0_x64_en-US.msi`
+- **NSIS Setup Installer (`.exe`)**: `src-tauri/target/release/bundle/nsis/Recora_2.0.0_x64-setup.exe`
+- **WiX Installer (`.msi`)**: `src-tauri/target/release/bundle/msi/Recora_2.0.0_x64_en-US.msi`
 
 See [`BUILD_AND_INSTALL.md`](BUILD_AND_INSTALL.md) for detailed step-by-step build instructions and [`TEST_REPORT.md`](TEST_REPORT.md) for verified test outputs.
 
