@@ -13,6 +13,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api } from "../api";
+import { CustomSelect, CustomSlider, SegmentedControl } from "./ui";
 import {
   EncoderCapabilities,
   ExportProgressEvent,
@@ -469,29 +470,27 @@ export const ExportView: React.FC<ExportViewProps> = ({
               Smart Zoom Focus
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <select
+              <CustomSelect
                 value={zoomSpot}
-                onChange={(e) => setZoomSpot(e.target.value as any)}
-                className="control-input px-2 py-1.5 rounded-lg"
-                title="Zoom focal point"
-              >
-                <option value="center">Center</option>
-                <option value="tl">Top Left</option>
-                <option value="tr">Top Right</option>
-                <option value="bl">Bottom Left</option>
-                <option value="br">Bottom Right</option>
-              </select>
-              <select
+                onChange={(val) => setZoomSpot(val as any)}
+                options={[
+                  { value: "center", label: "Center" },
+                  { value: "tl", label: "Top Left" },
+                  { value: "tr", label: "Top Right" },
+                  { value: "bl", label: "Bottom Left" },
+                  { value: "br", label: "Bottom Right" },
+                ]}
+              />
+              <CustomSelect
                 value={zoomFactor}
-                onChange={(e) => setZoomFactor(Number(e.target.value))}
-                className="control-input px-2 py-1.5 rounded-lg"
-                title="Zoom strength"
-              >
-                <option value={1.25}>1.25× Zoom</option>
-                <option value={1.5}>1.5× Zoom</option>
-                <option value={1.75}>1.75× Zoom</option>
-                <option value={2.0}>2.0× Zoom</option>
-              </select>
+                onChange={(val) => setZoomFactor(Number(val))}
+                options={[
+                  { value: 1.25, label: "1.25× Zoom" },
+                  { value: 1.5, label: "1.5× Zoom" },
+                  { value: 1.75, label: "1.75× Zoom" },
+                  { value: 2.0, label: "2.0× Zoom" },
+                ]}
+              />
             </div>
             <button
               disabled={isQuickBusy}
@@ -552,19 +551,20 @@ export const ExportView: React.FC<ExportViewProps> = ({
             <div className="text-[11px] font-medium text-zinc-400">
               Creator Tools
             </div>
-            <div className="flex gap-2">
-              <select
-                value={speedVal}
-                onChange={(e) => setSpeedVal(Number(e.target.value))}
-                className="control-input px-2 py-1.5 rounded-lg"
-                title="Playback speed"
-              >
-                <option value={0.5}>0.5×</option>
-                <option value={0.75}>0.75×</option>
-                <option value={1.25}>1.25×</option>
-                <option value={1.5}>1.5×</option>
-                <option value={2.0}>2.0×</option>
-              </select>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <SegmentedControl
+                  value={speedVal}
+                  onChange={(val) => setSpeedVal(Number(val))}
+                  options={[
+                    { value: 0.5, label: "0.5×" },
+                    { value: 0.75, label: "0.75×" },
+                    { value: 1.25, label: "1.25×" },
+                    { value: 1.5, label: "1.5×" },
+                    { value: 2.0, label: "2×" },
+                  ]}
+                />
+              </div>
               <button
                 disabled={isQuickBusy}
                 onClick={async () => {
@@ -581,9 +581,9 @@ export const ExportView: React.FC<ExportViewProps> = ({
                     setIsQuickBusy(false);
                   }
                 }}
-                className="flex-1 btn-ghost px-2.5 py-1.5 rounded-lg font-medium disabled:opacity-40"
+                className="w-full btn-ghost px-2.5 py-1.5 rounded-lg font-medium disabled:opacity-40"
               >
-                Apply Speed
+                Export at {speedVal}× Speed
               </button>
             </div>
 
@@ -630,45 +630,46 @@ export const ExportView: React.FC<ExportViewProps> = ({
               </button>
             </div>
 
-            <div className="flex gap-1.5">
+            <div className="flex flex-col gap-1.5">
               <input
                 type="text"
                 value={wmText}
                 onChange={(e) => setWmText(e.target.value)}
                 placeholder="Watermark text..."
-                className="control-input flex-1 min-w-0 px-2.5 py-1.5 rounded-lg"
+                className="control-input w-full px-2.5 py-1.5 rounded-lg"
               />
-              <select
-                value={wmCorner}
-                onChange={(e) => setWmCorner(e.target.value as any)}
-                className="control-input px-1.5 py-1.5 rounded-lg"
-                title="Corner"
-              >
-                <option value="br">BR</option>
-                <option value="bl">BL</option>
-                <option value="tr">TR</option>
-                <option value="tl">TL</option>
-              </select>
-              <button
-                disabled={isQuickBusy || !wmText.trim()}
-                onClick={async () => {
-                  setIsQuickBusy(true);
-                  setQuickStatus("Applying watermark...");
-                  setErrorMsg(null);
-                  try {
-                    const saved = await api.exportWatermark(activeRec.id, wmText, wmCorner);
-                    setQuickStatus(`Saved Watermarked (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
-                  } catch (e: any) {
-                    setQuickStatus(null);
-                    setErrorMsg(String(e));
-                  } finally {
-                    setIsQuickBusy(false);
-                  }
-                }}
-                className="btn-ghost px-2.5 py-1.5 rounded-lg font-medium disabled:opacity-40"
-              >
-                Add
-              </button>
+              <div className="flex items-center justify-between gap-2">
+                <SegmentedControl
+                  value={wmCorner}
+                  onChange={(val) => setWmCorner(val as any)}
+                  options={[
+                    { value: "tl", label: "TL" },
+                    { value: "tr", label: "TR" },
+                    { value: "bl", label: "BL" },
+                    { value: "br", label: "BR" },
+                  ]}
+                />
+                <button
+                  disabled={isQuickBusy || !wmText.trim()}
+                  onClick={async () => {
+                    setIsQuickBusy(true);
+                    setQuickStatus("Applying watermark...");
+                    setErrorMsg(null);
+                    try {
+                      const saved = await api.exportWatermark(activeRec.id, wmText, wmCorner);
+                      setQuickStatus(`Saved Watermarked (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
+                    } catch (e: any) {
+                      setQuickStatus(null);
+                      setErrorMsg(String(e));
+                    } finally {
+                      setIsQuickBusy(false);
+                    }
+                  }}
+                  className="btn-ghost px-3 py-1.5 rounded-lg font-medium disabled:opacity-40"
+                >
+                  Apply
+                </button>
+              </div>
             </div>
           </div>
 
@@ -905,14 +906,13 @@ export const ExportView: React.FC<ExportViewProps> = ({
                     <span className="text-slate-300 font-medium">Video Bitrate</span>
                     <span className="font-mono text-blue-400">{compressedVideoKbps} kbps</span>
                   </div>
-                  <input
-                    type="range"
+                  <CustomSlider
                     min={500}
                     max={20000}
                     step={100}
+                    accent="blue"
                     value={compressedVideoKbps}
-                    onChange={(e) => setCompressedVideoKbps(Number(e.target.value))}
-                    className="w-full accent-blue-500"
+                    onChange={setCompressedVideoKbps}
                   />
                 </div>
 
@@ -1030,14 +1030,13 @@ export const ExportView: React.FC<ExportViewProps> = ({
                         <span className="text-slate-300">Bitrate</span>
                         <span className="font-mono text-blue-400">{customVideoKbps} kbps</span>
                       </div>
-                      <input
-                        type="range"
+                      <CustomSlider
                         min={500}
                         max={35000}
                         step={250}
+                        accent="blue"
                         value={customVideoKbps}
-                        onChange={(e) => setCustomVideoKbps(Number(e.target.value))}
-                        className="w-full accent-blue-500"
+                        onChange={setCustomVideoKbps}
                       />
                     </div>
                   ) : (
@@ -1046,14 +1045,13 @@ export const ExportView: React.FC<ExportViewProps> = ({
                         <span className="text-slate-300">CRF (Lower = Higher Quality)</span>
                         <span className="font-mono text-blue-400">CRF {customCrf}</span>
                       </div>
-                      <input
-                        type="range"
+                      <CustomSlider
                         min={14}
                         max={34}
                         step={1}
+                        accent="blue"
                         value={customCrf}
-                        onChange={(e) => setCustomCrf(Number(e.target.value))}
-                        className="w-full accent-blue-500"
+                        onChange={setCustomCrf}
                       />
                     </div>
                   )}

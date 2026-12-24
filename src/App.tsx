@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
@@ -58,6 +58,15 @@ import {
 } from "./types";
 import { ExportView } from "./components/ExportModal";
 import { RegionSelectorOverlay } from "./components/RegionSelectorOverlay";
+import {
+  AudioMeterBars,
+  CustomSelect,
+  CustomSlider,
+  Kbd,
+  SegmentedControl,
+  SettingRow,
+  ToggleSwitch,
+} from "./components/ui";
 
 type ActiveTab = "record" | "videos" | "export" | "settings";
 
@@ -165,6 +174,14 @@ export const App: React.FC = () => {
   const [webcamOpen, setWebcamOpen] = useState<boolean>(false);
   const [drawOpen, setDrawOpen] = useState<boolean>(false);
   const [keysOpen, setKeysOpen] = useState<boolean>(false);
+  const [livePreviewEnabled, setLivePreviewEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("recora_live_preview");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
   const [updateInfo, setUpdateInfo] = useState<{ tag: string; url: string } | null>(null);
   const [accentColor, setAccentColor] = useState<string>(
     () => (typeof window !== "undefined" ? localStorage.getItem("recora_accent") || "#e11d48" : "#e11d48")
@@ -212,6 +229,31 @@ export const App: React.FC = () => {
       setSysVolume(ov.settings.system_volume);
       setCaptureCursor(ov.settings.capture_cursor);
       setOutputDir(ov.settings.output_directory);
+
+      // Restore last used quick session preferences if saved
+      try {
+        const raw = localStorage.getItem("recora_last_session");
+        if (raw) {
+          const last = JSON.parse(raw);
+          if (last.mode) setMode(last.mode);
+          if (last.fps) setFps(Number(last.fps));
+          if (last.resolution) setResolution(String(last.resolution));
+          if (last.qualityPreset) setQualityPreset(last.qualityPreset);
+          if (last.audioMode) setAudioMode(last.audioMode);
+          if (typeof last.separateAudioTracks === "boolean")
+            setSeparateAudioTracks(last.separateAudioTracks);
+          if (typeof last.micNoiseSuppression === "boolean")
+            setMicNoiseSuppression(last.micNoiseSuppression);
+          if (typeof last.normalizeAudio === "boolean")
+            setNormalizeAudio(last.normalizeAudio);
+          if (typeof last.countdownSeconds === "number")
+            setCountdownSeconds(last.countdownSeconds);
+          if (typeof last.autoStopMinutes === "number")
+            setAutoStopMinutes(last.autoStopMinutes);
+          if (typeof last.captureCursor === "boolean")
+            setCaptureCursor(last.captureCursor);
+        }
+      } catch (_) {}
 
       if (ov.monitors.length > 0) {
         setSelectedMonitorHandle(ov.monitors[0].handle);
@@ -274,14 +316,16 @@ export const App: React.FC = () => {
     } catch (_) {}
   }, []);
 
-  // Automatically detect newly connected or disconnected headphones/microphones every 2.5s
+  // Automatically detect newly connected or disconnected headphones/microphones
   useEffect(() => {
-    if (recStatus.state !== "idle") return;
+    if (recStatus.state !== "idle" || activeTab !== "record") return;
     const timer = setInterval(() => {
-      refreshAudioDeviceList();
-    }, 2500);
+      if (document.visibilityState === "visible") {
+        refreshAudioDeviceList();
+      }
+    }, 4000);
     return () => clearInterval(timer);
-  }, [recStatus.state, refreshAudioDeviceList]);
+  }, [recStatus.state, activeTab, refreshAudioDeviceList]);
 
   // Poll recording status while recording/paused is active
   useEffect(() => {
@@ -296,6 +340,98 @@ export const App: React.FC = () => {
     }, 180);
     return () => clearInterval(timer);
   }, [recStatus.state]);
+
+  // Auto-updating live preview on Record tab (no manual refresh needed)
+  useEffect(() => {
+    if (
+      !livePreviewEnabled ||
+      activeTab !== "record" ||
+      showRegionOverlay ||
+      previewVideo ||
+      trimTarget
+    ) {
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+
+    const tick = async () => {
+      if (cancelled || inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      try {
+        const snap = await api.getSourcePreview(
+          mode,
+          selectedMonitorHandle,
+          selectedWindowHwnd,
+          region
+        );
+        if (!cancelled && snap) {
+          setPreviewDataUrl(snap);
+        }
+      } catch (_) {
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(tick, 750);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    livePreviewEnabled,
+    activeTab,
+    showRegionOverlay,
+    previewVideo,
+    trimTarget,
+    mode,
+    selectedMonitorHandle,
+    selectedWindowHwnd,
+    region,
+  ]);
+
+  // Persist last used recording preferences automatically
+  useEffect(() => {
+    if (!settings) return;
+    try {
+      localStorage.setItem(
+        "recora_last_session",
+        JSON.stringify({
+          mode,
+          fps,
+          resolution,
+          qualityPreset,
+          audioMode,
+          separateAudioTracks,
+          micNoiseSuppression,
+          normalizeAudio,
+          countdownSeconds,
+          autoStopMinutes,
+          captureCursor,
+        })
+      );
+    } catch (_) {}
+  }, [
+    settings,
+    mode,
+    fps,
+    resolution,
+    qualityPreset,
+    audioMode,
+    separateAudioTracks,
+    micNoiseSuppression,
+    normalizeAudio,
+    countdownSeconds,
+    autoStopMinutes,
+    captureCursor,
+  ]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("recora_live_preview", String(livePreviewEnabled));
+    } catch (_) {}
+  }, [livePreviewEnabled]);
 
   // Keep latest callbacks/state in refs so Tauri event listeners only register once
   const selectedMonitorRef = useRef<number | null>(null);
@@ -423,11 +559,32 @@ export const App: React.FC = () => {
       })
     );
 
+    register(
+      listen<{ kind: string; open: boolean }>("overlay-state-changed", (ev) => {
+        if (ev.payload.kind === "webcam") setWebcamOpen(ev.payload.open);
+        if (ev.payload.kind === "draw") setDrawOpen(ev.payload.open);
+        if (ev.payload.kind === "keys") setKeysOpen(ev.payload.open);
+      })
+    );
+
     return () => {
       disposed = true;
       unlistenFns.forEach((fn) => fn());
     };
   }, []);
+
+  // Close Video Player / Trim modals with Escape key
+  useEffect(() => {
+    if (!previewVideo && !trimTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPreviewVideo(null);
+        if (!isTrimming) setTrimTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewVideo, trimTarget, isTrimming]);
 
   // Simple helpers to toggle System Audio and Microphone independently
   const isSystemAudioEnabled =
@@ -678,6 +835,7 @@ export const App: React.FC = () => {
     }
     let cancelled = false;
     const sampleOnce = async () => {
+      if (document.visibilityState !== "visible") return;
       try {
         const levels = await api.sampleAudioLevels(
           isMicEnabled ? micDeviceId : null,
@@ -745,6 +903,17 @@ export const App: React.FC = () => {
       setBanner({ type: "error", text: String(err) });
     }
   };
+
+  const filteredRecordings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return recordings;
+    return recordings.filter((r) => r.filename.toLowerCase().includes(q));
+  }, [recordings, searchQuery]);
+
+  const totalRecordingsBytes = useMemo(
+    () => recordings.reduce((sum, r) => sum + r.file_size_bytes, 0),
+    [recordings]
+  );
 
   const isRecActive = recStatus.state === "recording" || recStatus.state === "paused";
   const sysDevices = audioDevices.filter((d) => d.kind === "system");
@@ -1090,51 +1259,48 @@ export const App: React.FC = () => {
 
               <div className="flex items-center gap-2 flex-1 min-w-[200px]">
                 {mode === "display" && (
-                  <select
+                  <CustomSelect
                     disabled={isRecActive}
-                    value={selectedMonitorHandle ?? ""}
-                    onChange={(e) => {
-                      const h = Number(e.target.value);
-                      setSelectedMonitorHandle(h);
+                    value={selectedMonitorHandle ?? 0}
+                    className="flex-1 max-w-md min-w-[180px]"
+                    onChange={(h) => {
+                      const handle = Number(h);
+                      setSelectedMonitorHandle(handle);
                       api
-                        .getSourcePreview("display", h, null, null)
+                        .getSourcePreview("display", handle, null, null)
                         .then(setPreviewDataUrl)
                         .catch(() => {});
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 max-w-md truncate"
-                  >
-                    {monitors.map((m) => (
-                      <option key={m.handle} value={m.handle}>
-                        {m.name} ({m.width}×{m.height})
-                      </option>
-                    ))}
-                  </select>
+                    options={monitors.map((m) => ({
+                      value: m.handle,
+                      label: `${m.name} (${m.width}×${m.height})`,
+                    }))}
+                  />
                 )}
 
                 {mode === "window" && (
                   <>
-                    <select
+                    <CustomSelect
                       disabled={isRecActive}
-                      value={selectedWindowHwnd ?? ""}
-                      onChange={(e) => {
-                        const h = Number(e.target.value);
-                        setSelectedWindowHwnd(h);
+                      value={selectedWindowHwnd ?? 0}
+                      className="flex-1 min-w-[180px]"
+                      onChange={(h) => {
+                        const hwnd = Number(h);
+                        setSelectedWindowHwnd(hwnd);
                         api
-                          .getSourcePreview("window", null, h, null)
+                          .getSourcePreview("window", null, hwnd, null)
                           .then(setPreviewDataUrl)
                           .catch((err) =>
                             setBanner({ type: "error", text: String(err) })
                           );
                       }}
-                      className="px-3 py-1.5 rounded-xl bg-surface-800 border border-slate-700 text-xs text-slate-100 flex-1 truncate"
-                    >
-                      {windows.map((w) => (
-                        <option key={w.hwnd} value={w.hwnd} disabled={w.is_protected}>
-                          {w.title} — {w.process_name}
-                          {w.is_minimized ? " [Minimized]" : ""}
-                        </option>
-                      ))}
-                    </select>
+                      options={windows.map((w) => ({
+                        value: w.hwnd,
+                        label: `${w.title}${w.is_minimized ? " [Minimized]" : ""}`,
+                        sublabel: w.process_name,
+                        disabled: w.is_protected,
+                      }))}
+                    />
                     <span
                       className="hidden sm:inline-flex items-center px-2 py-1 rounded-md bg-emerald-950/50 border border-emerald-500/30 text-[10px] font-medium text-emerald-300 shrink-0"
                       title="Only audio from this selected application window will be recorded (Windows 10/11 Process Loopback)"
@@ -1291,8 +1457,27 @@ export const App: React.FC = () => {
                   <span>{recStatus.state === "paused" ? "PAUSED" : "REC • LIVE"}</span>
                 </div>
               )}
-              <div className="absolute bottom-3 right-3 z-10 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-[10px] font-mono text-slate-300">
-                {resolution === "source" ? "Original" : resolution.toUpperCase()} • {fps} FPS
+              <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setLivePreviewEnabled((v) => !v)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full backdrop-blur-md border text-[10px] font-medium transition ${
+                    livePreviewEnabled
+                      ? "bg-black/60 border-emerald-500/35 text-emerald-300"
+                      : "bg-black/60 border-white/10 text-zinc-400 hover:text-white"
+                  }`}
+                  title={livePreviewEnabled ? "Pause auto live preview to save CPU" : "Enable auto live preview"}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      livePreviewEnabled ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"
+                    }`}
+                  />
+                  <span>{livePreviewEnabled ? "Live" : "Paused"}</span>
+                </button>
+                <div className="px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-[10px] font-mono text-slate-300">
+                  {resolution === "source" ? "Original" : resolution.toUpperCase()} • {fps} FPS
+                </div>
               </div>
               {previewDataUrl ? (
                 <img
@@ -1340,14 +1525,7 @@ export const App: React.FC = () => {
                     )}
                     <span>{isRecActive ? (sysOnNow ? "PC Sound" : "PC Muted") : `PC ${sysOnNow ? "On" : "Off"}`}</span>
                     {sysOnNow && isRecActive && (
-                      <div className="w-6 h-1.5 bg-[#2a2a33] rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-400 transition-all duration-150"
-                          style={{
-                            width: `${Math.min(100, Math.round(activeSysLevel * 100))}%`,
-                          }}
-                        />
-                      </div>
+                      <AudioMeterBars level={activeSysLevel} color="blue" />
                     )}
                   </button>
 
@@ -1384,14 +1562,7 @@ export const App: React.FC = () => {
                     )}
                     <span>{isRecActive ? (micOnNow ? "Mic Live" : "Mic Muted") : `Mic ${micOnNow ? "On" : "Off"}`}</span>
                     {micOnNow && isRecActive && (
-                      <div className="w-6 h-1.5 bg-[#2a2a33] rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-400 transition-all duration-150"
-                          style={{
-                            width: `${Math.min(100, Math.round(activeMicLevel * 100))}%`,
-                          }}
-                        />
-                      </div>
+                      <AudioMeterBars level={activeMicLevel} color="emerald" />
                     )}
                   </button>
 
@@ -1519,18 +1690,15 @@ export const App: React.FC = () => {
                       ))}
                     </select>
                     <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0}
-                        max={2}
-                        step={0.05}
-                        disabled={!isMicEnabled}
-                        value={micVolume}
-                        onChange={(e) =>
-                          handleVolumeChange(sysVolume, Number(e.target.value))
-                        }
-                        className="flex-1 accent-emerald-500"
-                      />
+                    <CustomSlider
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      accent="emerald"
+                      disabled={!isMicEnabled}
+                      value={micVolume}
+                      onChange={(v) => handleVolumeChange(sysVolume, v)}
+                    />
                       <div className="w-12 h-2 bg-surface-800 rounded-full overflow-hidden border border-slate-700">
                         <div
                           className="h-full bg-emerald-400 transition-all duration-150"
@@ -1550,36 +1718,32 @@ export const App: React.FC = () => {
                         Vol: {Math.round(sysVolume * 100)}%
                       </span>
                     </div>
-                    <select
+                    <CustomSelect
+                      placement="up"
                       disabled={isRecActive || !isSystemAudioEnabled}
                       value={sysDeviceId || ""}
-                      onFocus={refreshAudioDeviceList}
-                      onMouseDown={refreshAudioDeviceList}
-                      onChange={(e) => setSysDeviceId(e.target.value || null)}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200 disabled:opacity-50"
-                    >
-                      <option value="">
-                        Auto / Default ({defaultSysDevice ? defaultSysDevice.name : "All Speakers & Headphones"})
-                      </option>
-                      {sysDevices.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                          {d.is_default ? " ★ Active" : ""}
-                        </option>
-                      ))}
-                    </select>
+                      onOpen={refreshAudioDeviceList}
+                      onChange={(val) => setSysDeviceId(val || null)}
+                      options={[
+                        {
+                          value: "",
+                          label: `Auto / Default (${defaultSysDevice ? defaultSysDevice.name : "All Speakers"})`,
+                        },
+                        ...sysDevices.map((d) => ({
+                          value: d.id,
+                          label: `${d.name}${d.is_default ? " ★" : ""}`,
+                        })),
+                      ]}
+                    />
                     <div className="flex items-center gap-2">
-                      <input
-                        type="range"
+                      <CustomSlider
                         min={0}
                         max={2}
                         step={0.05}
+                        accent="blue"
                         disabled={!isSystemAudioEnabled}
                         value={sysVolume}
-                        onChange={(e) =>
-                          handleVolumeChange(Number(e.target.value), micVolume)
-                        }
-                        className="flex-1 accent-blue-500"
+                        onChange={(v) => handleVolumeChange(v, micVolume)}
                       />
                       <div className="w-12 h-2 bg-surface-800 rounded-full overflow-hidden border border-slate-700">
                         <div
@@ -1605,130 +1769,121 @@ export const App: React.FC = () => {
                         <RefreshCw className="w-3 h-3" /> Refresh
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <select
+                    <div className="space-y-1.5">
+                      <SegmentedControl
                         disabled={isRecActive}
                         value={resolution}
-                        onChange={(e) => setResolution(e.target.value)}
-                        className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
-                        title="Video Resolution"
-                      >
-                        <option value="source">Original</option>
-                        <option value="1080p">1080p</option>
-                        <option value="720p">720p</option>
-                        <option value="1440p">1440p</option>
-                        <option value="2160p">4K</option>
-                      </select>
-                      <select
-                        disabled={isRecActive}
-                        value={fps}
-                        onChange={(e) => setFps(Number(e.target.value))}
-                        className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
-                        title="Frame Rate"
-                      >
-                        <option value={60}>60 FPS</option>
-                        <option value={30}>30 FPS</option>
-                        <option value={24}>24 FPS</option>
-                        <option value={15}>15 FPS</option>
-                      </select>
-                    </div>
-                      <select
-                        disabled={isRecActive}
-                        value={qualityPreset}
-                        onChange={(e) =>
-                          setQualityPreset(e.target.value as QualityPreset)
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
-                      >
-                        <option value="high">High Quality</option>
-                        <option value="balanced">Balanced Size</option>
-                        <option value="compact">Smaller Size</option>
-                        <option value="lossless">Lossless</option>
-                      </select>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <select
+                        onChange={setResolution}
+                        options={[
+                          { value: "source", label: "Src" },
+                          { value: "720p", label: "720p" },
+                          { value: "1080p", label: "1080p" },
+                          { value: "1440p", label: "2K" },
+                          { value: "2160p", label: "4K" },
+                        ]}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <SegmentedControl
+                          disabled={isRecActive}
+                          value={fps}
+                          onChange={setFps}
+                          options={[
+                            { value: 15, label: "15" },
+                            { value: 24, label: "24" },
+                            { value: 30, label: "30" },
+                            { value: 60, label: "60" },
+                          ]}
+                        />
+                        <SegmentedControl
                           disabled={isRecActive}
                           value={countdownSeconds}
-                          onChange={(e) => setCountdownSeconds(Number(e.target.value))}
-                          className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
-                          title="Countdown before recording starts"
-                        >
-                          <option value={0}>No Delay</option>
-                          <option value={3}>3s Delay</option>
-                          <option value={5}>5s Delay</option>
-                        </select>
-                        <select
-                          disabled={isRecActive}
-                          value={autoStopMinutes}
-                          onChange={(e) => setAutoStopMinutes(Number(e.target.value))}
-                          className="px-2 py-1.5 rounded-lg bg-surface-800 border border-slate-700 text-slate-200"
-                          title="Auto-stop recording after set duration"
-                        >
-                          <option value={0}>No Limit</option>
-                          <option value={5}>Stop: 5m</option>
-                          <option value={15}>Stop: 15m</option>
-                          <option value={30}>Stop: 30m</option>
-                          <option value={60}>Stop: 1h</option>
-                          <option value={120}>Stop: 2h</option>
-                        </select>
+                          onChange={setCountdownSeconds}
+                          options={[
+                            { value: 0, label: "0s" },
+                            { value: 3, label: "3s" },
+                            { value: 5, label: "5s" },
+                          ]}
+                        />
                       </div>
-                    <label className="flex items-center gap-2 text-slate-300 cursor-pointer pt-0.5">
-                      <input
-                        type="checkbox"
+                      <CustomSelect
+                        placement="up"
                         disabled={isRecActive}
-                        checked={captureCursor}
-                        onChange={(e) => setCaptureCursor(e.target.checked)}
-                        className="rounded accent-blue-500"
+                        value={qualityPreset}
+                        onChange={(val) => setQualityPreset(val as QualityPreset)}
+                        options={[
+                          { value: "high", label: "High Quality" },
+                          { value: "balanced", label: "Balanced Size" },
+                          { value: "compact", label: "Smaller Size" },
+                          { value: "lossless", label: "Lossless" },
+                        ]}
                       />
-                      <span>Show mouse cursor</span>
-                    </label>
-                    <label
-                      className="flex items-center gap-2 text-slate-300 cursor-pointer"
-                      title="Save PC sound and Microphone on separate audio tracks so you can mute or remove either one in video editors like Premiere Pro, DaVinci Resolve, or CapCut."
-                    >
-                      <input
-                        type="checkbox"
-                        disabled={isRecActive || !(isSystemAudioEnabled && isMicEnabled)}
-                        checked={separateAudioTracks}
-                        onChange={(e) => setSeparateAudioTracks(e.target.checked)}
-                        className="rounded accent-emerald-500 disabled:opacity-50"
+                      <CustomSelect
+                        placement="up"
+                        disabled={isRecActive}
+                        value={autoStopMinutes}
+                        onChange={(val) => setAutoStopMinutes(Number(val))}
+                        options={[
+                          { value: 0, label: "Auto-stop: Off" },
+                          { value: 5, label: "Auto-stop: 5 min" },
+                          { value: 15, label: "Auto-stop: 15 min" },
+                          { value: 30, label: "Auto-stop: 30 min" },
+                          { value: 60, label: "Auto-stop: 1 hour" },
+                          { value: 120, label: "Auto-stop: 2 hours" },
+                        ]}
                       />
-                      <span
-                        className={
-                          !(isSystemAudioEnabled && isMicEnabled) ? "opacity-50" : ""
-                        }
+                    </div>
+                    <div className="pt-1 space-y-1.5 border-t border-[#24242b]">
+                      <div className="flex items-center justify-between gap-2 text-zinc-300">
+                        <span>Show mouse cursor</span>
+                        <ToggleSwitch
+                          disabled={isRecActive}
+                          checked={captureCursor}
+                          onChange={setCaptureCursor}
+                        />
+                      </div>
+                      <div
+                        className="flex items-center justify-between gap-2 text-zinc-300"
+                        title="Save PC sound and Microphone on separate audio tracks for video editors."
                       >
-                        Separate PC & Mic tracks
-                      </span>
-                    </label>
-                    <label
-                      className="flex items-center gap-2 text-slate-300 cursor-pointer"
-                      title="Applies FFmpeg high-pass + noise reduction to the Microphone track only (reduces fan hum and static hiss)."
-                    >
-                      <input
-                        type="checkbox"
-                        disabled={isRecActive || !isMicEnabled}
-                        checked={micNoiseSuppression}
-                        onChange={(e) => setMicNoiseSuppression(e.target.checked)}
-                        className="rounded accent-emerald-500 disabled:opacity-50"
-                      />
-                      <span className={!isMicEnabled ? "opacity-50" : ""}>
-                        Mic noise suppression
-                      </span>
-                    </label>
-                    <label
-                      className="flex items-center gap-2 text-slate-300 cursor-pointer"
-                      title="Normalizes audio track loudness to YouTube/podcast standard (-16 LUFS) using FFmpeg loudnorm."
-                    >
-                      <input
-                        type="checkbox"
-                        disabled={isRecActive || !(isMicEnabled || isSystemAudioEnabled)}
-                        checked={normalizeAudio}
-                        onChange={(e) => setNormalizeAudio(e.target.checked)}
-                        className="rounded accent-emerald-500 disabled:opacity-50"
-                      />
-                      <span>Auto loudness (loudnorm)</span>
-                    </label>
+                        <span className={!(isSystemAudioEnabled && isMicEnabled) ? "opacity-50" : ""}>
+                          Separate PC & Mic tracks
+                        </span>
+                        <ToggleSwitch
+                          color="emerald"
+                          disabled={isRecActive || !(isSystemAudioEnabled && isMicEnabled)}
+                          checked={separateAudioTracks}
+                          onChange={setSeparateAudioTracks}
+                        />
+                      </div>
+                      <div
+                        className="flex items-center justify-between gap-2 text-zinc-300"
+                        title="Applies FFmpeg high-pass + noise reduction to the Microphone track only."
+                      >
+                        <span className={!isMicEnabled ? "opacity-50" : ""}>
+                          Mic noise suppression
+                        </span>
+                        <ToggleSwitch
+                          color="emerald"
+                          disabled={isRecActive || !isMicEnabled}
+                          checked={micNoiseSuppression}
+                          onChange={setMicNoiseSuppression}
+                        />
+                      </div>
+                      <div
+                        className="flex items-center justify-between gap-2 text-zinc-300"
+                        title="Normalizes audio track loudness to YouTube/podcast standard (-16 LUFS)."
+                      >
+                        <span className={!(isMicEnabled || isSystemAudioEnabled) ? "opacity-50" : ""}>
+                          Auto loudness
+                        </span>
+                        <ToggleSwitch
+                          color="emerald"
+                          disabled={isRecActive || !(isMicEnabled || isSystemAudioEnabled)}
+                          checked={normalizeAudio}
+                          onChange={setNormalizeAudio}
+                        />
+                      </div>
+                    </div>
                     <div className="pt-1.5 flex flex-wrap gap-1">
                       <button
                         type="button"
@@ -1792,7 +1947,7 @@ export const App: React.FC = () => {
                 <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
                   <span>Saved Videos</span>
                   <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-[11px] font-mono text-slate-300 tabular-nums">
-                    {recordings.length} • {formatBytes(recordings.reduce((sum, r) => sum + r.file_size_bytes, 0))}
+                    {recordings.length} • {formatBytes(totalRecordingsBytes)}
                   </span>
                 </h2>
                 <p className="text-xs text-slate-400 truncate max-w-lg">
@@ -1842,11 +1997,7 @@ export const App: React.FC = () => {
                   Record a Video
                 </button>
               </div>
-            ) : recordings.filter((r) =>
-                !searchQuery.trim()
-                  ? true
-                  : r.filename.toLowerCase().includes(searchQuery.trim().toLowerCase())
-              ).length === 0 ? (
+            ) : filteredRecordings.length === 0 ? (
               <div className="flex-1 glass-panel rounded-2xl flex flex-col items-center justify-center p-12 text-center">
                 <Film className="w-10 h-10 text-slate-600 mb-3" />
                 <h3 className="text-sm font-semibold text-slate-200">
@@ -1864,13 +2015,7 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pr-1 pb-6">
-                {recordings
-                  .filter((r) =>
-                    !searchQuery.trim()
-                      ? true
-                      : r.filename.toLowerCase().includes(searchQuery.trim().toLowerCase())
-                  )
-                  .map((rec) => (
+                {filteredRecordings.map((rec) => (
                   <div
                     key={rec.id}
                     className="glass-panel rounded-2xl overflow-hidden flex flex-col justify-between hover:-translate-y-0.5 hover:border-white/20 hover:shadow-2xl transition-all duration-200 group"
@@ -2174,186 +2319,154 @@ export const App: React.FC = () => {
                 </div>
               </div>
               <div className="pt-2 border-t border-[#242429] flex flex-wrap items-center justify-between gap-3 text-xs">
-                <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
+                <div className="flex items-center gap-2.5 text-zinc-200">
+                  <ToggleSwitch
+                    color="emerald"
                     checked={settings.shortcuts.push_to_talk_enabled ?? false}
-                    onChange={(e) =>
+                    onChange={(next) =>
                       setSettings({
                         ...settings,
                         shortcuts: {
                           ...settings.shortcuts,
-                          push_to_talk_enabled: e.target.checked,
+                          push_to_talk_enabled: next,
                         },
                       })
                     }
-                    className="rounded accent-emerald-500"
                   />
-                  <span>Enable Push-to-Talk (hold key to unmute mic)</span>
-                </label>
-                <select
-                  value={settings.shortcuts.push_to_talk_key ?? "F11"}
-                  disabled={!(settings.shortcuts.push_to_talk_enabled ?? false)}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      shortcuts: {
-                        ...settings.shortcuts,
-                        push_to_talk_key: e.target.value,
-                      },
-                    })
-                  }
-                  className="px-2.5 py-1.5 rounded-lg bg-surface-800 border border-slate-700 font-mono disabled:opacity-40"
-                >
-                  <option value="F11">F11</option>
-                  <option value="F12">F12</option>
-                  <option value="F6">F6</option>
-                  <option value="Ctrl+Shift+M">Ctrl+Shift+M</option>
-                </select>
+                  <span>Push-to-Talk (hold key to unmute mic)</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Kbd>{settings.shortcuts.push_to_talk_key ?? "F11"}</Kbd>
+                  <SegmentedControl
+                    disabled={!(settings.shortcuts.push_to_talk_enabled ?? false)}
+                    value={settings.shortcuts.push_to_talk_key ?? "F11"}
+                    onChange={(val) =>
+                      setSettings({
+                        ...settings,
+                        shortcuts: {
+                          ...settings.shortcuts,
+                          push_to_talk_key: String(val),
+                        },
+                      })
+                    }
+                    options={[
+                      { value: "F11", label: "F11" },
+                      { value: "F12", label: "F12" },
+                      { value: "F6", label: "F6" },
+                    ]}
+                  />
+                </div>
               </div>
             </div>
 
             {/* Defaults & Behavior */}
-            <div className="glass-panel rounded-2xl p-4 space-y-3 text-xs">
-              <div className="font-semibold text-slate-200">
+            <div className="panel rounded-xl p-4 space-y-1 text-xs divide-y divide-[#222228]">
+              <div className="pb-2.5 font-semibold text-sm text-zinc-100">
                 Recording Preferences
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 mb-1">Default Format</label>
-                  <select
-                    value={settings.default_codec}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        default_codec: e.target.value as VideoCodec,
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-surface-800 border border-slate-700"
-                  >
-                    <option value="h264">MP4 (H.264 — Most Compatible)</option>
-                    <option value="h265">MP4 (H.265 / HEVC)</option>
-                  </select>
+              <SettingRow title="Default Format" description="Container codec for new recordings">
+                <SegmentedControl
+                  value={settings.default_codec}
+                  onChange={(val) =>
+                    setSettings({ ...settings, default_codec: val as VideoCodec })
+                  }
+                  options={[
+                    { value: "h264", label: "H.264" },
+                    { value: "h265", label: "H.265" },
+                  ]}
+                />
+              </SettingRow>
+
+              <SettingRow title="Default Frame Rate" description="Higher FPS looks smoother for motion">
+                <SegmentedControl
+                  value={settings.default_fps}
+                  onChange={(val) =>
+                    setSettings({ ...settings, default_fps: Number(val) })
+                  }
+                  options={[
+                    { value: 15, label: "15" },
+                    { value: 24, label: "24" },
+                    { value: 30, label: "30" },
+                    { value: 60, label: "60" },
+                  ]}
+                />
+              </SettingRow>
+
+              <SettingRow
+                title="Separate PC & Mic Tracks"
+                description="Edit or remove PC sound and mic independently in Premiere, Resolve, or CapCut"
+              >
+                <ToggleSwitch
+                  color="emerald"
+                  checked={settings.separate_audio_tracks ?? true}
+                  onChange={(next) => {
+                    setSettings({ ...settings, separate_audio_tracks: next });
+                    setSeparateAudioTracks(next);
+                  }}
+                />
+              </SettingRow>
+
+              <SettingRow title="Accent Color" description="Customize primary highlight color across Recora">
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { name: "Rose", value: "#e11d48" },
+                    { name: "Blue", value: "#2563eb" },
+                    { name: "Emerald", value: "#059669" },
+                    { name: "Amber", value: "#d97706" },
+                    { name: "Violet", value: "#7c3aed" },
+                  ].map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => setAccentColor(c.value)}
+                      className={`w-5 h-5 rounded-full border transition ${
+                        accentColor === c.value
+                          ? "border-white scale-110 ring-2 ring-white/25"
+                          : "border-white/20 opacity-75 hover:opacity-100"
+                      }`}
+                      style={{ backgroundColor: c.value }}
+                      title={c.name}
+                    />
+                  ))}
                 </div>
+              </SettingRow>
 
-                <div>
-                  <label className="block text-slate-400 mb-1">
-                    Default Frame Rate
-                  </label>
-                  <select
-                    value={settings.default_fps}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        default_fps: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-surface-800 border border-slate-700"
-                  >
-                    <option value={60}>60 FPS</option>
-                    <option value={30}>30 FPS</option>
-                    <option value={24}>24 FPS</option>
-                    <option value={15}>15 FPS</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-2 border-t border-slate-800">
-                <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.separate_audio_tracks ?? true}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setSettings({
-                        ...settings,
-                        separate_audio_tracks: next,
-                      });
-                      setSeparateAudioTracks(next);
-                    }}
-                    className="rounded accent-emerald-500"
-                  />
-                  <span>
-                    Save PC sound & Microphone on separate audio tracks (for video editors like Premiere Pro, DaVinci Resolve, CapCut)
-                  </span>
-                </label>
-
-              <div className="space-y-2 pt-2 border-t border-[#242429]">
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-300">Accent Color</span>
-                  <div className="flex items-center gap-1.5">
-                    {[
-                      { name: "Rose", value: "#e11d48" },
-                      { name: "Blue", value: "#2563eb" },
-                      { name: "Emerald", value: "#059669" },
-                      { name: "Amber", value: "#d97706" },
-                      { name: "Violet", value: "#7c3aed" },
-                    ].map((c) => (
-                      <button
-                        key={c.value}
-                        type="button"
-                        onClick={() => setAccentColor(c.value)}
-                        className={`w-5 h-5 rounded-full border transition ${
-                          accentColor === c.value
-                            ? "border-white scale-110"
-                            : "border-white/20 opacity-75 hover:opacity-100"
-                        }`}
-                        style={{ backgroundColor: c.value }}
-                        title={c.name}
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
+              <SettingRow
+                title="Floating Mini Control Bar"
+                description="Always-on-top compact bar during recording (excluded from video)"
+              >
+                <ToggleSwitch
                   checked={settings.show_recording_indicator ?? true}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        show_recording_indicator: e.target.checked,
-                      })
-                    }
-                    className="rounded accent-blue-500"
-                  />
-                  <span>Show floating mini control bar while recording (excluded from video)</span>
-                </label>
+                  onChange={(next) =>
+                    setSettings({ ...settings, show_recording_indicator: next })
+                  }
+                />
+              </SettingRow>
 
-                <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.minimize_on_record}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        minimize_on_record: e.target.checked,
-                      })
-                    }
-                    className="rounded accent-blue-500"
-                  />
-                  <span>Minimize recorder window when recording starts</span>
-                </label>
+              <SettingRow
+                title="Minimize on Record"
+                description="Automatically minimize Recora when recording starts"
+              >
+                <ToggleSwitch
+                  checked={settings.minimize_on_record}
+                  onChange={(next) =>
+                    setSettings({ ...settings, minimize_on_record: next })
+                  }
+                />
+              </SettingRow>
 
-                <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.prefer_hardware_encoder}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        prefer_hardware_encoder: e.target.checked,
-                      })
-                    }
-                    className="rounded accent-blue-500"
-                  />
-                  <span>
-                    Use GPU hardware acceleration ({capabilities.recommended_h264})
-                  </span>
-                </label>
-              </div>
+              <SettingRow
+                title="GPU Hardware Acceleration"
+                description={`Prefer hardware encoding (${capabilities.recommended_h264})`}
+              >
+                <ToggleSwitch
+                  checked={settings.prefer_hardware_encoder}
+                  onChange={(next) =>
+                    setSettings({ ...settings, prefer_hardware_encoder: next })
+                  }
+                />
+              </SettingRow>
             </div>
 
             {/* System Status & Maintenance */}

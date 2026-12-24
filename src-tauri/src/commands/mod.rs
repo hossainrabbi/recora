@@ -11,7 +11,7 @@ use crate::encoding::{
 };
 use crate::recording::{RecordingCoordinator, RecordingStatus, StartRecordingConfig};
 use crate::storage::{
-    get_available_disk_space, AppSettings, RecordingItem, StorageManager,
+    get_available_disk_space, AppSettings, RecordingItem, ShortcutSettings, StorageManager,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -34,12 +34,14 @@ pub struct AppState {
     pub export_cancel_flag: Arc<AtomicBool>,
     pub export_running: Arc<AtomicBool>,
     pub selected_region: Mutex<Option<RegionRect>>,
+    pub cached_shortcuts: Mutex<ShortcutSettings>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         let storage = StorageManager::new();
-        let _settings = storage.load_settings();
+        let settings = storage.load_settings();
+        let cached_shortcuts = Mutex::new(settings.shortcuts.clone());
         Self {
             storage,
             coordinator: RecordingCoordinator::new(),
@@ -52,6 +54,7 @@ impl AppState {
                 height: 720,
                 monitor_id: None,
             })),
+            cached_shortcuts,
         }
     }
 }
@@ -862,7 +865,9 @@ pub async fn save_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     state.storage.save_settings(&settings)?;
-    Ok(state.storage.load_settings())
+    let saved = state.storage.load_settings();
+    *state.cached_shortcuts.lock() = saved.shortcuts.clone();
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1131,6 +1136,10 @@ pub async fn toggle_webcam_overlay(app: AppHandle, open: bool) -> Result<bool, S
         if let Some(win) = app.get_webview_window("webcam-overlay") {
             let _ = win.close();
         }
+        let _ = app.emit(
+            "overlay-state-changed",
+            serde_json::json!({ "kind": "webcam", "open": false }),
+        );
         return Ok(false);
     }
     if app.get_webview_window("webcam-overlay").is_some() {
@@ -1157,6 +1166,10 @@ pub async fn toggle_draw_overlay(app: AppHandle, open: bool) -> Result<bool, Str
         if let Some(win) = app.get_webview_window("screen-draw") {
             let _ = win.close();
         }
+        let _ = app.emit(
+            "overlay-state-changed",
+            serde_json::json!({ "kind": "draw", "open": false }),
+        );
         return Ok(false);
     }
     if app.get_webview_window("screen-draw").is_some() {
@@ -1182,6 +1195,10 @@ pub async fn toggle_keystroke_overlay(app: AppHandle, open: bool) -> Result<bool
         if let Some(win) = app.get_webview_window("keystroke-overlay") {
             let _ = win.close();
         }
+        let _ = app.emit(
+            "overlay-state-changed",
+            serde_json::json!({ "kind": "keys", "open": false }),
+        );
         return Ok(false);
     }
     if app.get_webview_window("keystroke-overlay").is_some() {

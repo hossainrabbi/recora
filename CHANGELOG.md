@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.24.0] - 2026-12-24
+
+### Added
+- **Bespoke Custom UI Component Library (`src/components/ui.tsx`, `src/index.css`)**:
+  - Replaced native checkboxes, selects, and plain range sliders across the **Record**, **Options**, **Export**, and **Settings** screens with custom **`<ToggleSwitch>`**, **`<SegmentedControl>`**, **`<CustomSelect>`** (with upward `placement="up"` support), **`<CustomSlider>`**, **`<SettingRow>`**, **`<Kbd>`** keycaps, and animated 5-bar **`<AudioMeterBars>`**.
+- **Auto Live Screen Preview (`src/App.tsx`)**:
+  - Automatically updates the Record preview every `750ms` (with `inFlight` overlap protection and visibility pause), plus a **`Live` / `Paused`** toggle pill.
+- **Auto-Save Last Used Settings (`src/App.tsx`)**:
+  - Remembers last used mode, FPS, resolution, quality preset, audio mode, separate tracks, noise suppression, auto loudness, countdown, auto-stop, and cursor preferences via `localStorage`.
+
+### Fixed
+- **Eliminated 22×/sec Shortcut Disk I/O (`src-tauri/src/lib.rs`, `src-tauri/src/commands/mod.rs`)**:
+  - Cached `ShortcutSettings` inside `AppState` instead of calling `load_settings()` (and `create_dir_all`) every `45ms` in the global shortcut thread.
+- **Reduced Idle Background Polling (`src/App.tsx`)**:
+  - Scoped audio device polling (`4s`) and audio level sampling to visible `Record` tab only, and memoized Videos library search & total size calculations with `useMemo`.
+- **Bottom Dropdown Clipping, Modal `Escape` Key & Overlay Sync (`src/components/ui.tsx`, `src/App.tsx`, `src-tauri/src/commands/mod.rs`)**:
+  - Fixed Options drawer dropdown clipping via `placement="up"`, added `Escape` closing for Video Player and Quick Trim modals, and synced `Cam` / `Draw` / `Keys` toolbar states when closed from inside overlay windows.
+
+---
+
 ## [1.23.0] - 2026-12-24
 
 ### Added

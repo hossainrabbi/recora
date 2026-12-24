@@ -33,6 +33,31 @@
     accent-color: #e4e4e7;
   }
 
+  input[type="range"].recora-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 5px;
+    border-radius: 9999px;
+    cursor: pointer;
+    outline: none;
+  }
+
+  input[type="range"].recora-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background: #ffffff;
+    border: 2px solid #131316;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    transition: transform 120ms ease;
+  }
+
+  input[type="range"].recora-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.15);
+  }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;

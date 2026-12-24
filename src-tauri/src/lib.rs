@@ -405,7 +405,7 @@ fn spawn_global_shortcut_listener(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(45));
 
             let state = app.state::<AppState>();
-            let shortcuts = state.storage.load_settings().shortcuts;
+            let shortcuts = state.cached_shortcuts.lock().clone();
 
             let start_down = is_shortcut_pressed(&shortcuts.start_stop);
             let pause_down = is_shortcut_pressed(&shortcuts.pause_resume);
