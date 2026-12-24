@@ -73,6 +73,9 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [isQuickBusy, setIsQuickBusy] = useState<boolean>(false);
   const [zoomFactor, setZoomFactor] = useState<number>(1.5);
   const [zoomSpot, setZoomSpot] = useState<"center" | "tl" | "tr" | "bl" | "br">("center");
+  const [speedVal, setSpeedVal] = useState<number>(1.5);
+  const [wmText, setWmText] = useState<string>("");
+  const [wmCorner, setWmCorner] = useState<"br" | "bl" | "tr" | "tl">("br");
 
   const applyCompressedPreset = (preset: "smaller" | "balanced" | "high") => {
     setCompressedPreset(preset);
@@ -543,6 +546,130 @@ export const ExportView: React.FC<ExportViewProps> = ({
             >
               Generate Offline Subtitles (.srt)
             </button>
+          </div>
+
+          <div className="pt-2 border-t border-[#242429] space-y-2 text-xs">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Creator Tools
+            </div>
+            <div className="flex gap-2">
+              <select
+                value={speedVal}
+                onChange={(e) => setSpeedVal(Number(e.target.value))}
+                className="control-input px-2 py-1.5 rounded-lg"
+                title="Playback speed"
+              >
+                <option value={0.5}>0.5×</option>
+                <option value={0.75}>0.75×</option>
+                <option value={1.25}>1.25×</option>
+                <option value={1.5}>1.5×</option>
+                <option value={2.0}>2.0×</option>
+              </select>
+              <button
+                disabled={isQuickBusy}
+                onClick={async () => {
+                  setIsQuickBusy(true);
+                  setQuickStatus(`Exporting ${speedVal}× speed video...`);
+                  setErrorMsg(null);
+                  try {
+                    const saved = await api.exportSpeed(activeRec.id, speedVal);
+                    setQuickStatus(`Saved ${speedVal}× (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
+                  } catch (e: any) {
+                    setQuickStatus(null);
+                    setErrorMsg(String(e));
+                  } finally {
+                    setIsQuickBusy(false);
+                  }
+                }}
+                className="flex-1 btn-ghost px-2.5 py-1.5 rounded-lg font-medium disabled:opacity-40"
+              >
+                Apply Speed
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                disabled={isQuickBusy}
+                onClick={async () => {
+                  setIsQuickBusy(true);
+                  setQuickStatus("Creating 9:16 Vertical Shorts/Reels...");
+                  setErrorMsg(null);
+                  try {
+                    const saved = await api.exportVertical(activeRec.id);
+                    setQuickStatus(`Saved 9:16 (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
+                  } catch (e: any) {
+                    setQuickStatus(null);
+                    setErrorMsg(String(e));
+                  } finally {
+                    setIsQuickBusy(false);
+                  }
+                }}
+                className="btn-ghost px-2 py-1.5 rounded-lg font-medium disabled:opacity-40"
+              >
+                9:16 Shorts
+              </button>
+              <button
+                disabled={isQuickBusy || (!activeRec.has_mic_audio && !activeRec.has_system_audio)}
+                onClick={async () => {
+                  setIsQuickBusy(true);
+                  setQuickStatus("Removing silent pauses...");
+                  setErrorMsg(null);
+                  try {
+                    const saved = await api.exportSilenceCut(activeRec.id);
+                    setQuickStatus(`Saved Jump-Cut (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
+                  } catch (e: any) {
+                    setQuickStatus(null);
+                    setErrorMsg(String(e));
+                  } finally {
+                    setIsQuickBusy(false);
+                  }
+                }}
+                className="btn-ghost px-2 py-1.5 rounded-lg font-medium disabled:opacity-40"
+              >
+                Cut Silence
+              </button>
+            </div>
+
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={wmText}
+                onChange={(e) => setWmText(e.target.value)}
+                placeholder="Watermark text..."
+                className="control-input flex-1 min-w-0 px-2.5 py-1.5 rounded-lg"
+              />
+              <select
+                value={wmCorner}
+                onChange={(e) => setWmCorner(e.target.value as any)}
+                className="control-input px-1.5 py-1.5 rounded-lg"
+                title="Corner"
+              >
+                <option value="br">BR</option>
+                <option value="bl">BL</option>
+                <option value="tr">TR</option>
+                <option value="tl">TL</option>
+              </select>
+              <button
+                disabled={isQuickBusy || !wmText.trim()}
+                onClick={async () => {
+                  setIsQuickBusy(true);
+                  setQuickStatus("Applying watermark...");
+                  setErrorMsg(null);
+                  try {
+                    const saved = await api.exportWatermark(activeRec.id, wmText, wmCorner);
+                    setQuickStatus(`Saved Watermarked (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
+                  } catch (e: any) {
+                    setQuickStatus(null);
+                    setErrorMsg(String(e));
+                  } finally {
+                    setIsQuickBusy(false);
+                  }
+                }}
+                className="btn-ghost px-2.5 py-1.5 rounded-lg font-medium disabled:opacity-40"
+              >
+                Add
+              </button>
+            </div>
           </div>
 
           {quickStatus && (

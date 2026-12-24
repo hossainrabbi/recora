@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.23.0] - 2026-12-24
+
+### Added
+- **Video Speed Controller (`0.5×` – `2.0×` Export)** (`src-tauri/src/encoding/mod.rs`, `src/components/ExportModal.tsx`): Adjust playback speed with natural audio pitch via FFmpeg `setpts` + `atempo`.
+- **Vertical `9:16` Shorts / Reels Export**: One-click `1080×1920` export with blurred background and sharp centered foreground.
+- **Silence Remover / Auto Jump-Cut**: Trims long dead-air silent pauses automatically via FFmpeg `silenceremove`.
+- **Text Watermark Overlay Export**: Burns a crisp subtle text watermark badge into any corner (`BR`, `BL`, `TR`, `TL`).
+- **Custom Accent Color** (`src/App.tsx`, `src/index.css`): Choose between **Rose**, **Blue**, **Emerald**, **Amber**, or **Violet** in **Settings** (persisted via `localStorage`).
+
+---
+
 ## [1.22.0] - 2026-12-24
 
 ### Added

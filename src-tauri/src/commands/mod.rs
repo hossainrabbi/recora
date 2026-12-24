@@ -4,7 +4,8 @@ use crate::capture::{
     set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
 };
 use crate::encoding::{
-    export_recording_gif, export_zoom_focus_video, extract_audio_track, generate_subtitles_srt,
+    export_recording_gif, export_remove_silence, export_speed_video, export_vertical_shorts,
+    export_watermarked_video, export_zoom_focus_video, extract_audio_track, generate_subtitles_srt,
     get_encoder_capabilities, run_export_job, trim_recording_lossless, EncoderCapabilities,
     ExportProgressEvent, ExportRequest,
 };
@@ -559,6 +560,124 @@ pub async fn generate_subtitles(
     let out_path = parent.join(format!("{}.srt", stem));
     let size = generate_subtitles_srt(&src_path, track_index, &out_path)?;
     Ok((out_path.to_string_lossy().to_string(), size))
+}
+
+#[tauri::command]
+pub async fn export_speed(
+    state: State<'_, AppState>,
+    id: String,
+    speed: f64,
+) -> Result<RecordingItem, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    let parent = src_path.parent().ok_or("Invalid source directory.")?;
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
+    let tag = format!("{}x", (speed * 10.0).round() / 10.0).replace('.', "p");
+    let new_filename = format!("{}_{}_{}.mp4", stem, tag, chrono::Utc::now().format("%H%M%S"));
+    let out_path = parent.join(&new_filename);
+    let has_audio = src.has_system_audio || src.has_mic_audio;
+    let new_size = export_speed_video(&src_path, speed, has_audio, &out_path)?;
+    let new_dur = ((src.duration_seconds / speed.clamp(0.5, 2.0)) * 10.0).round() / 10.0;
+    let item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        duration_seconds: new_dur,
+        file_size_bytes: new_size,
+        ..src
+    };
+    state.storage.add_recording(item.clone())?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn export_vertical(state: State<'_, AppState>, id: String) -> Result<RecordingItem, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    let parent = src_path.parent().ok_or("Invalid source directory.")?;
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
+    let new_filename = format!("{}_9x16_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let out_path = parent.join(&new_filename);
+    let new_size = export_vertical_shorts(&src_path, &out_path)?;
+    let item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        width: 1080,
+        height: 1920,
+        file_size_bytes: new_size,
+        ..src
+    };
+    state.storage.add_recording(item.clone())?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn export_watermark(
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+    corner: String,
+) -> Result<RecordingItem, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    let parent = src_path.parent().ok_or("Invalid source directory.")?;
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
+    let new_filename = format!("{}_wm_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let out_path = parent.join(&new_filename);
+    let new_size = export_watermarked_video(&src_path, &text, &corner, &out_path)?;
+    let item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        file_size_bytes: new_size,
+        ..src
+    };
+    state.storage.add_recording(item.clone())?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn export_silence_cut(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RecordingItem, String> {
+    let items = state.storage.load_recordings();
+    let src = items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Recording not found.".to_string())?;
+    let src_path = PathBuf::from(&src.file_path);
+    let parent = src_path.parent().ok_or("Invalid source directory.")?;
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
+    let new_filename = format!("{}_nosilence_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let out_path = parent.join(&new_filename);
+    let new_size = export_remove_silence(&src_path, &out_path)?;
+    let item = RecordingItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: new_filename,
+        file_path: out_path.to_string_lossy().to_string(),
+        created_at: chrono::Utc::now(),
+        file_size_bytes: new_size,
+        ..src
+    };
+    state.storage.add_recording(item.clone())?;
+    Ok(item)
 }
 
 #[tauri::command]

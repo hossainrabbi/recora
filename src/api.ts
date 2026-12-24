@@ -110,6 +110,14 @@ export const api = {
       id,
       trackIndex,
     }),
+  exportSpeed: (id: string, speed: number) =>
+    tauriInvoke<RecordingItem>("export_speed", { id, speed }),
+  exportVertical: (id: string) =>
+    tauriInvoke<RecordingItem>("export_vertical", { id }),
+  exportWatermark: (id: string, text: string, corner: string) =>
+    tauriInvoke<RecordingItem>("export_watermark", { id, text, corner }),
+  exportSilenceCut: (id: string) =>
+    tauriInvoke<RecordingItem>("export_silence_cut", { id }),
   openRecordingFile: (id: string) => tauriInvoke<void>("open_recording_file", { id }),
   revealRecordingInFolder: (id: string) =>
     tauriInvoke<void>("reveal_recording_in_folder", { id }),

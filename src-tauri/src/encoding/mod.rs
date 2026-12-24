@@ -1463,3 +1463,241 @@ pub fn generate_subtitles_srt(
         .map_err(|e| format!("Subtitle .srt file was not generated: {}", e))?;
     Ok(meta.len())
 }
+
+/// Changes video playback speed (`0.5x` - `2.0x`) while keeping audio pitch natural via `atempo`.
+pub fn export_speed_video(
+    source_path: &Path,
+    speed: f64,
+    has_audio: bool,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for speed export.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+    let s = speed.clamp(0.5, 2.0);
+    let vf = format!("setpts={:.4}*PTS", 1.0 / s);
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        source_path.to_string_lossy().to_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-vf".into(),
+        vf,
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "fast".into(),
+        "-crf".into(),
+        "20".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+    ];
+
+    if has_audio {
+        args.extend([
+            "-map".into(),
+            "0:a?".into(),
+            "-af".into(),
+            format!("atempo={:.3}", s),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+        ]);
+    }
+
+    args.extend(["-movflags".into(), "+faststart".into(), output_path.to_string_lossy().to_string()]);
+
+    let out = Command::new(&ffmpeg_path)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg speed export: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed exporting speed-adjusted video: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}
+
+/// Converts a landscape recording into a vertical 9:16 (1080x1920) Shorts/Reels clip
+/// with a smooth blurred background and sharp centered foreground.
+pub fn export_vertical_shorts(source_path: &Path, output_path: &Path) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for 9:16 export.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let fc = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg];\
+              [0:v]scale=1080:-2:force_original_aspect_ratio=decrease[fg];\
+              [bg][fg]overlay=(W-w)/2:(H-h)/2[v]";
+
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-filter_complex",
+            fc,
+            "-map",
+            "[v]",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "21",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg 9:16 export: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed exporting 9:16 vertical video: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}
+
+/// Burns a crisp text watermark badge into the selected corner of a recording.
+pub fn export_watermarked_video(
+    source_path: &Path,
+    text: &str,
+    corner: &str,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for watermark export.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let safe_text: String = text
+        .trim()
+        .replace('\\', "\\\\")
+        .replace(':', "\\:")
+        .replace('\'', "");
+    if safe_text.is_empty() {
+        return Err("Watermark text cannot be empty.".to_string());
+    }
+
+    let (x, y) = match corner {
+        "tl" => ("24", "24"),
+        "tr" => ("w-tw-24", "24"),
+        "bl" => ("24", "h-th-24"),
+        _ => ("w-tw-24", "h-th-24"),
+    };
+
+    let vf = format!(
+        "drawtext=text='{}':x={}:y={}:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.48:boxborderw=10",
+        safe_text, x, y
+    );
+
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-vf",
+            &vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg watermark export: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed applying watermark: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}
+
+/// Reduces long dead-air silent pauses from a recording using FFmpeg `silenceremove`.
+pub fn export_remove_silence(source_path: &Path, output_path: &Path) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for silence removal.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let af = "silenceremove=start_periods=1:start_duration=0.4:start_threshold=-40dB:stop_periods=-1:stop_duration=0.8:stop_threshold=-40dB";
+
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-af",
+            af,
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg silence removal: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed removing silence: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}

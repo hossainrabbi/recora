@@ -166,6 +166,9 @@ export const App: React.FC = () => {
   const [drawOpen, setDrawOpen] = useState<boolean>(false);
   const [keysOpen, setKeysOpen] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{ tag: string; url: string } | null>(null);
+  const [accentColor, setAccentColor] = useState<string>(
+    () => (typeof window !== "undefined" ? localStorage.getItem("recora_accent") || "#e11d48" : "#e11d48")
+  );
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
   const [markers, setMarkers] = useState<number[]>([]);
   const [countdownRemaining, setCountdownRemaining] = useState<number | null>(null);
@@ -503,6 +506,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     void checkForUpdates(false);
   }, [checkForUpdates]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--recora-accent", accentColor);
+    try {
+      localStorage.setItem("recora_accent", accentColor);
+    } catch (_) {}
+  }, [accentColor]);
 
   const beginActualRecording = async () => {
     setBanner(null);
@@ -2269,10 +2279,38 @@ export const App: React.FC = () => {
                   </span>
                 </label>
 
-                <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.show_recording_indicator ?? true}
+              <div className="space-y-2 pt-2 border-t border-[#242429]">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300">Accent Color</span>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { name: "Rose", value: "#e11d48" },
+                      { name: "Blue", value: "#2563eb" },
+                      { name: "Emerald", value: "#059669" },
+                      { name: "Amber", value: "#d97706" },
+                      { name: "Violet", value: "#7c3aed" },
+                    ].map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        onClick={() => setAccentColor(c.value)}
+                        className={`w-5 h-5 rounded-full border transition ${
+                          accentColor === c.value
+                            ? "border-white scale-110"
+                            : "border-white/20 opacity-75 hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: c.value }}
+                        title={c.name}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.show_recording_indicator ?? true}
                     onChange={(e) =>
                       setSettings({
                         ...settings,
