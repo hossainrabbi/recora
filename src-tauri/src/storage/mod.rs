@@ -222,7 +222,7 @@ pub fn temp_work_dir() -> PathBuf {
 
 /// Writes through a temporary sibling file and renames it into place, so a crash or power cut
 /// mid-write can never leave a truncated settings or library file behind.
-fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("json.tmp");
     let mut file = fs::File::create(&tmp)?;

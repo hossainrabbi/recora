@@ -15,6 +15,7 @@ import {
   Square,
   FolderOpen,
   Settings as SettingsIcon,
+  Clapperboard,
   Film,
   Sparkles,
   RefreshCw,
@@ -58,7 +59,7 @@ import {
 } from "./types";
 import { ExportView } from "./components/ExportModal";
 import { RegionSelectorOverlay } from "./components/RegionSelectorOverlay";
-import { VideoEditorModal } from "./components/VideoEditorModal";
+import { Editor } from "./editor/Editor";
 import {
   AudioMeterBars,
   CustomSelect,
@@ -69,7 +70,7 @@ import {
   ToggleSwitch,
 } from "./components/ui";
 
-type ActiveTab = "record" | "videos" | "export" | "settings";
+type ActiveTab = "record" | "videos" | "export" | "edit" | "settings";
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>("record");
@@ -164,11 +165,16 @@ export const App: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isCleaningTemp, setIsCleaningTemp] = useState<boolean>(false);
-  const [trimTarget, setTrimTarget] = useState<RecordingItem | null>(null);
+  /** The open video editor; `recording` starts a new project with that file. */
+  /** Recording to edit, if any. A new `key` gives the editor a fresh start. */
+  const [editor, setEditor] = useState<{ key: number; recording: RecordingItem | null }>({ key: 0, recording: null });
+  /** An open project fills the window and stays, whatever happens to the tabs underneath. */
+  const [editing, setEditing] = useState(false);
+  const editVideo = (recording: RecordingItem | null) => {
+    setEditor((e) => ({ key: e.key + 1, recording }));
+    setActiveTab("edit");
+  };
   const [previewVideo, setPreviewVideo] = useState<RecordingItem | null>(null);
-  const [trimStart, setTrimStart] = useState<number>(0);
-  const [trimEnd, setTrimEnd] = useState<number>(0);
-  const [isTrimming, setIsTrimming] = useState<boolean>(false);
   const [isMerging, setIsMerging] = useState<boolean>(false);
   const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
   const [filenamePattern, setFilenamePattern] = useState<string>(() => {
@@ -382,7 +388,7 @@ export const App: React.FC = () => {
       activeTab !== "record" ||
       showRegionOverlay ||
       previewVideo ||
-      trimTarget
+      editor
     ) {
       return;
     }
@@ -418,7 +424,7 @@ export const App: React.FC = () => {
     activeTab,
     showRegionOverlay,
     previewVideo,
-    trimTarget,
+    editor,
     mode,
     selectedMonitorHandle,
     selectedWindowHwnd,
@@ -613,18 +619,17 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Close Video Player / Trim modals with Escape key
+  // Close the video player with Escape key
   useEffect(() => {
-    if (!previewVideo && !trimTarget) return;
+    if (!previewVideo) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setPreviewVideo(null);
-        if (!isTrimming) setTrimTarget(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [previewVideo, trimTarget, isTrimming]);
+  }, [previewVideo]);
 
   // Simple helpers to toggle System Audio and Microphone independently
   const isSystemAudioEnabled =
@@ -1053,6 +1058,18 @@ export const App: React.FC = () => {
                   {recordings.length}
                 </span>
               )}
+            </button>
+
+            <button
+              onClick={() => setActiveTab("edit")}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition ${
+                activeTab === "edit"
+                  ? "bg-[#222228] text-white"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-[#1a1a1f]"
+              }`}
+            >
+              <Clapperboard className="w-4 h-4 shrink-0" />
+              <span>Video Edit</span>
             </button>
 
             <button
@@ -2103,7 +2120,7 @@ export const App: React.FC = () => {
                 </button>
               </div>
             ) : (
-              <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pr-1 pb-6">
+              <div className="flex-1 overflow-y-auto grid content-start grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pr-1 pb-6">
                 {filteredRecordings.map((rec) => (
                   <div
                     key={rec.id}
@@ -2226,12 +2243,10 @@ export const App: React.FC = () => {
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => {
-                            setTrimTarget(rec);
-                            setTrimStart(0);
-                            setTrimEnd(Math.max(0.5, Number(rec.duration_seconds.toFixed(1))));
+                            editVideo(rec);
                           }}
                           className="p-1.5 rounded hover:bg-[#2a2a32] text-zinc-400 hover:text-zinc-100"
-                          title="Edit in Studio Editor (Timeline / Cut / Audio)"
+                          title="Edit in the video editor"
                         >
                           <Scissors className="w-3.5 h-3.5" />
                         </button>
@@ -2310,6 +2325,17 @@ export const App: React.FC = () => {
         )}
 
         {/* ==================== TAB 4: CLEAN SETTINGS ==================== */}
+        {(activeTab === "edit" || editing) && (
+          <Editor
+            key={editor.key}
+            initial={editor.recording}
+            recordings={recordings}
+            onOpenChange={setEditing}
+            onClose={() => editVideo(null)}
+            onExported={(saved) => setRecordings((prev) => [saved, ...prev])}
+          />
+        )}
+
         {activeTab === "settings" && settings && (
           <div className="max-w-2xl mx-auto w-full space-y-4 overflow-y-auto pr-1 pb-6 animate-fade-in">
             <div className="flex items-center justify-between">
@@ -2827,9 +2853,7 @@ export const App: React.FC = () => {
                   onClick={() => {
                     const target = previewVideo;
                     setPreviewVideo(null);
-                    setTrimTarget(target);
-                    setTrimStart(0);
-                    setTrimEnd(Math.max(0.5, Number(target.duration_seconds.toFixed(1))));
+                    editVideo(target);
                   }}
                   className="btn-ghost px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5"
                 >
@@ -2881,21 +2905,6 @@ export const App: React.FC = () => {
             Cancel
           </button>
         </div>
-      )}
-
-      {/* Offline Multi-Track Video & Audio Studio Editor */}
-      {trimTarget && (
-        <VideoEditorModal
-          recording={trimTarget}
-          allRecordings={recordings}
-          onSwitchRecording={(rec) => setTrimTarget(rec)}
-          onClose={() => setTrimTarget(null)}
-          onExported={(saved) => {
-            setRecordings((prev) => [saved, ...prev]);
-            setSelectedForExport(saved);
-          }}
-          onNotice={(type, text) => setBanner({ type, text })}
-        />
       )}
 
       {/* In-App Custom Region Selector Overlay */}

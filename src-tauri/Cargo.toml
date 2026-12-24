@@ -1,6 +1,6 @@
 [package]
 name = "Recora"
-version = "2.3.0"
+version = "3.0.0"
 description = "Recora - Professional Lightweight Windows Screen Recorder"
 authors = ["Recora Contributors"]
 license = "MIT"

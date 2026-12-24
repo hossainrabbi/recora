@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod capture;
 pub mod commands;
+pub mod editor;
 pub mod encoding;
 pub mod recording;
 pub mod storage;
@@ -60,11 +61,7 @@ pub fn run() {
             commands::rename_recording,
             commands::delete_recording,
             commands::trim_recording,
-            commands::probe_editor_video,
-            commands::export_editor_frame,
-            commands::export_edited_video,
             commands::merge_recordings,
-            commands::pick_media_file,
             commands::generate_tts_voiceover,
             commands::extract_audio,
             commands::export_gif,
@@ -91,6 +88,24 @@ pub fn run() {
             commands::toggle_webcam_overlay,
             commands::toggle_draw_overlay,
             commands::toggle_keystroke_overlay,
+            editor::commands::editor_import,
+            editor::commands::editor_pick_files,
+            editor::commands::editor_preview_copy,
+            editor::commands::editor_waveform,
+            editor::commands::editor_filmstrip,
+            editor::commands::editor_silences,
+            editor::commands::editor_loudness,
+            editor::commands::editor_transcribe,
+            editor::commands::editor_read_text,
+            editor::commands::editor_save_srt,
+            editor::commands::editor_save_asset,
+            editor::commands::editor_list_projects,
+            editor::commands::editor_save_project,
+            editor::commands::editor_load_project,
+            editor::commands::editor_delete_project,
+            editor::commands::editor_save_frame,
+            editor::commands::editor_export,
+            editor::commands::editor_cancel_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Recora");
@@ -194,13 +209,18 @@ fn ensure_clean_single_instance() {
             std::process::exit(0);
         }
 
-        // No visible Recora window exists; clean up any stale headless Recora.exe holding WebView2 locks
+        // No visible window exists; clean up a stale headless copy holding WebView2 locks. Only
+        // processes with this executable's own name: a renamed copy must not kill a running Recora.
+        let own_name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "Recora.exe".to_string());
         if let Ok(out) = std::process::Command::new("taskkill")
             .args([
                 "/F",
                 "/T",
                 "/FI",
-                "IMAGENAME eq Recora.exe",
+                &format!("IMAGENAME eq {}", own_name),
                 "/FI",
                 &format!("PID ne {}", current_pid),
             ])

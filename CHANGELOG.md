@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [3.0.0] - 2026-12-24
+
+The Studio Editor is replaced by a new multi-track video editor. It opens any video, picture or sound file, not only Recora recordings.
+
+### Added — video editor
+- **Any media**: import or drag in videos, pictures, GIFs, music and voice files from anywhere. Projects save themselves and can be reopened from the new **Video Edit** tab.
+- **Real cutting, sound included**: split, razor, trim, ripple delete, move, copy/paste and snapping. Picture and sound can be unlinked, and Alt+click selects just one of them.
+- **Tracks**: as many video and audio tracks as needed, with show, mute, solo, lock, volume and ducking per track.
+- **Animation**: keyframes with easing for position, scale, rotation, opacity and volume; 12 transitions; animate-in and animate-out presets.
+- **Picture**: crop, masks, blend modes, green screen, colour grading, looks, `.cube` LUTs, sharpen, vignette, grain, and an adjustment layer for everything below it.
+- **Privacy tools**: blur, pixelate and spotlight areas that can be animated.
+- **Text**: styled titles including Bangla, shapes, SRT import/export, automatic captions and offline text to speech.
+- **Sound**: waveforms, fades, EQ, noise reduction, loudness levelling and removal of silent parts.
+- **Speed**: 0.1x to 10x, reverse and freeze frame.
+- **Export**: MP4, MKV, GIF, MP3 or WAV, all or part of the timeline, with a choice of size, frame rate and quality, plus single pictures.
+
+### Changed
+- Files the preview cannot play smoothly get a small preview copy in the background. Exports always use the original file.
+- Unsaved drafts from the old Studio Editor are not carried over. Recordings and exported videos are untouched.
+
 ## [2.3.0] - 2026-12-24
 
 A reliability release: recordings that could be lost no longer are, and Studio Editor exports now match what the editor shows.

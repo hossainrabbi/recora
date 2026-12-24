@@ -4,11 +4,11 @@ use crate::capture::{
     set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
 };
 use crate::encoding::{
-    export_frame_image, export_recording_gif, export_remove_silence, export_speed_video,
-    export_timeline_edit, export_vertical_shorts, export_watermarked_video, export_zoom_focus_video,
+    export_recording_gif, export_remove_silence, export_speed_video,
+    export_vertical_shorts, export_watermarked_video, export_zoom_focus_video,
     extract_audio_track, generate_subtitles_srt, get_encoder_capabilities, merge_video_recordings,
-    probe_media, probe_video_editor_info, run_export_job, trim_recording_lossless, EncoderCapabilities,
-    ExportProgressEvent, ExportRequest, TimelineEditProject, VideoEditorInfo,
+    probe_media, run_export_job, trim_recording_lossless, EncoderCapabilities,
+    ExportProgressEvent, ExportRequest,
 };
 use crate::recording::{
     RecordingCoordinator, RecordingStatus, StartRecordingConfig, NO_ACTIVE_SESSION,
@@ -35,7 +35,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// script itself (PowerShell also treats curly quotes as string delimiters), and output is read as
 /// UTF-8 so Bangla and other non-English paths survive.
 #[cfg(windows)]
-fn run_powershell(script: &str, env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
+pub fn run_powershell(script: &str, env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
     let script = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {}",
         script
@@ -470,46 +470,6 @@ pub async fn trim_recording(
 }
 
 #[tauri::command]
-pub async fn pick_media_file(filter_kind: String) -> Result<Option<String>, String> {
-    #[cfg(windows)]
-    {
-        let (title, filter) = if filter_kind.eq_ignore_ascii_case("srt") {
-            ("Select Subtitle File (.srt)", "Subtitle Files (*.srt)|*.srt|All Files (*.*)|*.*")
-        } else if filter_kind.eq_ignore_ascii_case("lut") {
-            ("Select 3D LUT File (.cube)", "3D LUT Files (*.cube;*.3dl)|*.cube;*.3dl|All Files (*.*)|*.*")
-        } else if filter_kind.eq_ignore_ascii_case("image") {
-            ("Select Image / Logo Overlay", "Image Files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*")
-        } else {
-            (
-                "Select Background Audio File",
-                "Audio Files (*.mp3;*.wav;*.m4a;*.aac;*.ogg)|*.mp3;*.wav;*.m4a;*.aac;*.ogg|All Files (*.*)|*.*",
-            )
-        };
-        let ps_script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $dlg = New-Object System.Windows.Forms.OpenFileDialog; \
-             $dlg.Title = '{}'; \
-             $dlg.Filter = '{}'; \
-             if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.FileName }}",
-            title, filter
-        );
-        let out = run_powershell(&ps_script, &[])
-            .map_err(|e| format!("Failed opening file dialog: {}", e))?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(text))
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = filter_kind;
-        Err("Native file picker dialog is currently supported on Windows only; paste the file path directly.".to_string())
-    }
-}
-
-#[tauri::command]
 pub async fn generate_tts_voiceover(
     state: State<'_, AppState>,
     text: String,
@@ -557,126 +517,6 @@ pub async fn generate_tts_voiceover(
         Err("Offline System.Speech TTS is currently available on Windows only.".to_string())
     }
 }
-
-#[tauri::command]
-pub async fn probe_editor_video(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<VideoEditorInfo, String> {
-    let items = state.storage.load_recordings();
-    let src = items
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| "Recording not found.".to_string())?;
-    let src_path = PathBuf::from(&src.file_path);
-    if !src_path.is_file() {
-        return Err("Source recording file no longer exists on disk.".to_string());
-    }
-    tokio::task::spawn_blocking(move || probe_video_editor_info(&src_path))
-        .await
-        .map_err(|e| format!("Probe task failed: {}", e))?
-}
-
-#[tauri::command]
-pub async fn export_editor_frame(
-    state: State<'_, AppState>,
-    id: String,
-    timestamp_seconds: f64,
-    format: String,
-) -> Result<String, String> {
-    let items = state.storage.load_recordings();
-    let src = items
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| "Recording not found.".to_string())?;
-    let src_path = PathBuf::from(&src.file_path);
-    if !src_path.is_file() {
-        return Err("Source recording file no longer exists on disk.".to_string());
-    }
-    let parent = src_path
-        .parent()
-        .ok_or_else(|| "Invalid source directory.".to_string())?;
-    let stem = src_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("recording");
-    let ext = if format.eq_ignore_ascii_case("jpg") || format.eq_ignore_ascii_case("jpeg") {
-        "jpg"
-    } else {
-        "png"
-    };
-    let stamp = chrono::Local::now().format("%H%M%S");
-    let out_path = parent.join(format!("{}_frame_{}.{}", stem, stamp, ext));
-    let out_clone = out_path.clone();
-
-    tokio::task::spawn_blocking(move || export_frame_image(&src_path, timestamp_seconds, &out_clone))
-        .await
-        .map_err(|e| format!("Frame export task failed: {}", e))??;
-
-    Ok(out_path.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-pub async fn export_edited_video(
-    state: State<'_, AppState>,
-    id: String,
-    project: TimelineEditProject,
-) -> Result<RecordingItem, String> {
-    let items = state.storage.load_recordings();
-    let src = items
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| "Recording not found.".to_string())?;
-    let src_path = PathBuf::from(&src.file_path);
-    if !src_path.is_file() {
-        return Err("Source recording file no longer exists on disk.".to_string());
-    }
-    let parent = src_path
-        .parent()
-        .ok_or_else(|| "Invalid source directory.".to_string())?;
-    let stem = src_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("recording");
-    let stamp = chrono::Local::now().format("%H%M%S");
-    let new_filename = format!("{}_edited_{}.mp4", stem, stamp);
-    let out_path = parent.join(&new_filename);
-    let out_clone = out_path.clone();
-
-    let active_audio_count = project.audio_tracks.iter().filter(|t| !t.muted).count();
-    let keep_sep = project.keep_separate_tracks && active_audio_count > 1;
-
-    let (new_size, out_dur) = tokio::task::spawn_blocking(move || {
-        export_timeline_edit(&src_path, &out_clone, &project)
-    })
-    .await
-    .map_err(|e| format!("Timeline export task failed: {}", e))??;
-    // Cropping and rotating change the dimensions, so read them back.
-    let (width, height) = probe_media(&out_path)
-        .map(|m| (m.width, m.height))
-        .unwrap_or((src.width, src.height));
-
-    let new_item = RecordingItem {
-        id: uuid::Uuid::new_v4().to_string(),
-        filename: new_filename,
-        file_path: out_path.to_string_lossy().to_string(),
-        created_at: chrono::Utc::now(),
-        duration_seconds: out_dur.max(0.1),
-        width,
-        height,
-        file_size_bytes: new_size,
-        container: "MP4".to_string(),
-        codec: "H.264".to_string(),
-        has_separate_audio_tracks: keep_sep,
-        has_system_audio: active_audio_count > 0,
-        has_mic_audio: active_audio_count > 1,
-        ..src
-    };
-
-    state.storage.add_recording(new_item.clone())?;
-    Ok(new_item)
-}
-
 
 #[tauri::command]
 pub async fn merge_recordings(

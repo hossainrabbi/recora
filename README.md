@@ -18,13 +18,25 @@
 
 ## Screenshots
 
-| Recording Dashboard (`Record` Tab) | Audio & Video Quality Options |
-| :---: | :---: |
-| ![Recording Dashboard](docs/screenshots/dashboard-record.png) | ![Audio & Quality Options](docs/screenshots/region-and-audio-options.png) |
+**Video Edit**: multi-track editor for any video, picture or sound
 
-| Saved Videos Library (`Videos` Tab) | 3-Mode Export & Compression (`Export` Tab) |
+![Video editor](docs/screenshots/video-editor.png)
+
+| Colour, Transitions & Animation | Editor Export |
 | :---: | :---: |
-| ![Videos Library](docs/screenshots/videos-library.png) | ![Export & Compression](docs/screenshots/export-compress.png) |
+| ![Colour looks](docs/screenshots/video-editor-colour.png) | ![Editor export](docs/screenshots/video-editor-export.png) |
+
+| Projects (`Video Edit` Tab) | Recording Dashboard (`Record` Tab) |
+| :---: | :---: |
+| ![Projects](docs/screenshots/video-edit-tab.png) | ![Recording Dashboard](docs/screenshots/dashboard-record.png) |
+
+| Audio & Video Quality Options | Saved Videos Library (`Videos` Tab) |
+| :---: | :---: |
+| ![Audio & Quality Options](docs/screenshots/region-and-audio-options.png) | ![Videos Library](docs/screenshots/videos-library.png) |
+
+| 3-Mode Export & Compression |
+| :---: |
+| ![Export & Compression](docs/screenshots/export-compress.png) |
 
 ---
 
@@ -60,6 +72,15 @@
   1. **Original / Source Quality**: Instant stream-copy remux (`-c copy`) with zero re-encoding quality loss, or true `CRF 0` lossless export.
   2. **Compressed Video**: One-click `Smaller File`, `Balanced`, and `High Quality` presets with estimated output file size, live progress bar, elapsed time, and safe cancellation.
   3. **Custom Export**: Choose `MP4` or `MKV` container, video codec (`H.264` / `H.265`), resolution, FPS, bitrate/CRF, and audio codec (`AAC`, `Opus`, `MP3`, `Copy`, `Mute`).
+
+### 4. Multi-Track Video Editor: `Video Edit` Tab (`src/editor`, `src-tauri/src/editor`)
+- **Edits any file**: import or drag in videos, pictures, GIFs and audio from anywhere on the PC, not only Recora recordings.
+- **Timeline**: unlimited video and audio tracks, split, razor, trim, ripple, snapping, markers, undo/redo, and separate cutting of picture and sound.
+- **Animation**: keyframes with easing, transitions, in/out animations, speed, reverse and freeze frame.
+- **Picture**: colour grading, `.cube` LUTs, green screen, masks, blend modes, adjustment layers, and blur/pixelate/spotlight areas.
+- **Text and captions**: styled titles (Bangla and other scripts included), SRT import/export, automatic captions, offline text to speech.
+- **Sound**: waveforms, fades, EQ, noise reduction, ducking and silence removal.
+- **Export**: `MP4`, `MKV`, `GIF`, `MP3` and `WAV`. All work happens on your PC.
 
 ---
 
@@ -240,8 +261,8 @@ npm.cmd run tauri build
 ### Building the Windows Installer & Output Locations
 Running `npm.cmd run tauri build` compiles the frontend and Rust backend in release mode and packages both Windows installers automatically:
 - **Standalone Executable**: `src-tauri/target/release/Recora.exe`
-- **NSIS Setup Installer (`.exe`)**: `src-tauri/target/release/bundle/nsis/Recora_2.3.0_x64-setup.exe`
-- **WiX Installer (`.msi`)**: `src-tauri/target/release/bundle/msi/Recora_2.3.0_x64_en-US.msi`
+- **NSIS Setup Installer (`.exe`)**: `src-tauri/target/release/bundle/nsis/Recora_3.0.0_x64-setup.exe`
+- **WiX Installer (`.msi`)**: `src-tauri/target/release/bundle/msi/Recora_3.0.0_x64_en-US.msi`
 
 See [`BUILD_AND_INSTALL.md`](BUILD_AND_INSTALL.md) for detailed step-by-step build instructions and [`TEST_REPORT.md`](TEST_REPORT.md) for verified test outputs.
 

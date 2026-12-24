@@ -87,3 +87,11 @@ flowchart LR
 1. **Runtime Hardware Verification**: Probes `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf`, `libx264`, `hevc_nvenc`, `hevc_qsv`, `hevc_amf`, `hevc_mf`, and `libx265` by executing a 1-frame 128Ã—128 test encode at startup, caching only encoders that genuinely succeed on the current machine's GPU/CPU.
 2. **Automatic Software Fallback**: If a hardware encoder fails during session startup, `RealtimeVideoEncoder` transparently falls back to `libx264` / `libx265`.
 3. **Instant Stream-Copy Finalization**: When recording stops, video (`.part_video.mp4`) and synchronized audio (`.part_audio.wav`) are muxed via `-c:v copy -c:a aac -movflags +faststart`, completing finalization in `< 0.5s` without re-encoding video.
+
+---
+
+## 4. Video Editor (`src/editor`, `src-tauri/src/editor`)
+- A project (media, tracks, items, keyframes) is defined in `src/editor/model.ts` and mirrored in `src-tauri/src/editor/model.rs`. **Timing and position formulas must stay identical in both**, otherwise the preview and the export differ.
+- **Preview**: canvas 2D and WebGL2 (`engine.ts`, `fx.ts`) over HTML media elements. Files that cannot be played or searched quickly use a preview copy from `%LOCALAPPDATA%\Recora\editor-cache`.
+- **Export**: one FFmpeg decoder per clip, a Rust compositor (`compositor.rs`), and one FFmpeg encoder (`render.rs`). Sound is mixed in `audio.rs`.
+- Text is drawn by the frontend and colour grades are baked into lookup tables there, so both paths use the same pixels.

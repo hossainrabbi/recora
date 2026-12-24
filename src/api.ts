@@ -120,8 +120,6 @@ export const api = {
     tauriInvoke<RecordingItem>("export_silence_cut", { id }),
   mergeRecordings: (ids: string[]) =>
     tauriInvoke<RecordingItem>("merge_recordings", { ids }),
-  pickMediaFile: (filterKind: "audio" | "srt" | "image" | "lut") =>
-    tauriInvoke<string | null>("pick_media_file", { filterKind }),
   generateTtsVoiceover: (text: string, rate = 0) =>
     tauriInvoke<string>("generate_tts_voiceover", { text, rate }),
   openRecordingFile: (id: string) => tauriInvoke<void>("open_recording_file", { id }),
