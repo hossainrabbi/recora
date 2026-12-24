@@ -96,6 +96,12 @@ pub fn run() {
         .expect("error while running Recora");
 }
 
+/// The main window is titled "Recora" when idle and "● 01:23 — Recora" while recording.
+#[cfg(windows)]
+fn is_main_window_title(title: &str) -> bool {
+    title == "Recora" || title.ends_with("— Recora")
+}
+
 fn ensure_clean_single_instance() {
     #[cfg(windows)]
     unsafe {
@@ -103,8 +109,14 @@ fn ensure_clean_single_instance() {
         use std::os::windows::ffi::OsStringExt;
         use std::os::windows::process::CommandExt;
         use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
         use windows::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
             IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
         };
 
@@ -124,30 +136,44 @@ fn ensure_clean_single_instance() {
                 return BOOL(1);
             }
 
-            let mut class_buf = [0u16; 64];
-            let class_len = GetClassNameW(hwnd, &mut class_buf);
-            if class_len <= 0 {
-                return BOOL(1);
-            }
-            let class_name = OsString::from_wide(&class_buf[..class_len as usize])
-                .to_string_lossy()
-                .to_string();
-            if class_name != "TaoWindowClass" {
-                return BOOL(1);
-            }
-
             let mut title_buf = [0u16; 64];
             let title_len = GetWindowTextW(hwnd, &mut title_buf);
-            if title_len > 0 {
-                let title = OsString::from_wide(&title_buf[..title_len as usize])
-                    .to_string_lossy()
-                    .to_string();
-                if title == "Recora" {
-                    *found_hwnd = hwnd.0 as isize;
-                    return BOOL(0);
-                }
+            if title_len <= 0 {
+                return BOOL(1);
+            }
+            let title = OsString::from_wide(&title_buf[..title_len as usize])
+                .to_string_lossy()
+                .to_string();
+            if is_main_window_title(&title) && is_recora_process(win_pid) {
+                *found_hwnd = hwnd.0 as isize;
+                return BOOL(0);
             }
             BOOL(1)
+        }
+
+        /// True if the process runs an executable with the same file name as this one.
+        unsafe fn is_recora_process(pid: u32) -> bool {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let res = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            );
+            let _ = CloseHandle(handle);
+            if res.is_err() {
+                return false;
+            }
+            let other = std::path::PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+            let own = std::env::current_exe().unwrap_or_default();
+            match (other.file_name(), own.file_name()) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            }
         }
 
         let mut state = (current_pid, 0isize);
@@ -506,6 +532,16 @@ fn is_shortcut_pressed(shortcut: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_is_recognized_while_recording() {
+        assert!(is_main_window_title("Recora"));
+        assert!(is_main_window_title("● 00:12 — Recora"));
+        assert!(is_main_window_title("⏸ 01:02:03 — Recora"));
+        assert!(!is_main_window_title("Recora Controls"));
+        assert!(!is_main_window_title("Recora - Google Chrome"));
+    }
+
     use crate::capture::{enumerate_monitors, enumerate_windows, RegionRect};
     use crate::encoding::{get_encoder_capabilities, run_export_job, validate_video_file, ExportRequest};
     use crate::recording::{RecordingCoordinator, StartRecordingConfig};
@@ -536,7 +572,10 @@ mod tests {
 
     #[test]
     fn test_full_display_and_region_recording_and_export_pipeline() {
-        let storage = StorageManager::new();
+        // A private library file, so running the tests never touches the user's own recordings list.
+        let data_dir = std::env::temp_dir().join(format!("recora_pipeline_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let storage = StorageManager::with_base_dir(&data_dir);
         let coordinator = RecordingCoordinator::new();
         let out_dir = storage::temp_work_dir().join("integration_tests");
         let _ = std::fs::create_dir_all(&out_dir);
@@ -781,5 +820,6 @@ mod tests {
         let _ = storage.delete_recording(&item_display.id);
         let _ = storage.delete_recording(&item_region.id);
         let _ = std::fs::remove_file(&exported_path);
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 }

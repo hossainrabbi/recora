@@ -1,18 +1,20 @@
 ﻿use crate::audio::{enumerate_audio_devices, probe_audio_levels, AudioDeviceInfo, AudioLevels};
 use crate::capture::{
-    capture_source_preview, enumerate_monitors, enumerate_windows,
+    capture_source_frame, capture_source_preview, encode_bgra_png, enumerate_monitors, enumerate_windows,
     set_window_excluded_from_capture, CapturableWindow, MonitorInfo, RegionRect,
 };
 use crate::encoding::{
     export_frame_image, export_recording_gif, export_remove_silence, export_speed_video,
     export_timeline_edit, export_vertical_shorts, export_watermarked_video, export_zoom_focus_video,
     extract_audio_track, generate_subtitles_srt, get_encoder_capabilities, merge_video_recordings,
-    probe_video_editor_info, run_export_job, trim_recording_lossless, EncoderCapabilities,
+    probe_media, probe_video_editor_info, run_export_job, trim_recording_lossless, EncoderCapabilities,
     ExportProgressEvent, ExportRequest, TimelineEditProject, VideoEditorInfo,
 };
-use crate::recording::{RecordingCoordinator, RecordingStatus, StartRecordingConfig};
+use crate::recording::{
+    RecordingCoordinator, RecordingStatus, StartRecordingConfig, NO_ACTIVE_SESSION,
+};
 use crate::storage::{
-    get_available_disk_space, AppSettings, RecordingItem, ShortcutSettings, StorageManager,
+    get_available_disk_space, unique_path, AppSettings, RecordingItem, ShortcutSettings, StorageManager,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,22 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Runs a PowerShell script. User text goes in through environment variables, never into the
+/// script itself (PowerShell also treats curly quotes as string delimiters), and output is read as
+/// UTF-8 so Bangla and other non-English paths survive.
+#[cfg(windows)]
+fn run_powershell(script: &str, env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {}",
+        script
+    );
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", &script])
+        .envs(env.iter().copied())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+}
 
 pub struct AppState {
     pub storage: StorageManager,
@@ -162,6 +180,7 @@ pub async fn get_audio_devices() -> Result<Vec<AudioDeviceInfo>, String> {
 #[tauri::command]
 pub async fn get_source_preview(
     app: AppHandle,
+    state: State<'_, AppState>,
     mode: String,
     monitor_handle: Option<isize>,
     window_hwnd: Option<isize>,
@@ -169,9 +188,12 @@ pub async fn get_source_preview(
 ) -> Result<String, String> {
     // Temporarily exclude our own main window from capture during display/region preview
     // so the user sees their actual desktop behind Recora instead of a hall-of-mirrors!
+    // Never during a recording: the preview refreshes every 750 ms, and hiding the window each
+    // time would make it flicker in the recorded video.
+    let recording = state.coordinator.is_active();
     let mut main_hwnd_val: Option<isize> = None;
     #[cfg(windows)]
-    if mode != "window" {
+    if mode != "window" && !recording {
         if let Some(main_win) = app.get_webview_window("main") {
             if let Ok(hwnd) = main_win.hwnd() {
                 main_hwnd_val = Some(hwnd.0 as isize);
@@ -181,7 +203,7 @@ pub async fn get_source_preview(
         }
     }
     #[cfg(not(windows))]
-    let _ = &app;
+    let _ = (&app, recording);
 
     let res = capture_source_preview(&mode, monitor_handle, window_hwnd, region);
 
@@ -201,8 +223,6 @@ pub async fn take_screenshot(
     window_hwnd: Option<isize>,
     region: Option<RegionRect>,
 ) -> Result<(String, u64), String> {
-    use base64::{engine::general_purpose, Engine as _};
-
     let mut main_hwnd_val: Option<isize> = None;
     #[cfg(windows)]
     if mode != "window" {
@@ -217,31 +237,25 @@ pub async fn take_screenshot(
     #[cfg(not(windows))]
     let _ = &app;
 
-    let data_url = capture_source_preview(&mode, monitor_handle, window_hwnd, region);
+    let frame = capture_source_frame(&mode, monitor_handle, window_hwnd, region);
 
     if let Some(h) = main_hwnd_val {
         let _ = set_window_excluded_from_capture(h, false);
     }
 
-    let url = data_url?;
-    let b64 = url
-        .split_once(',')
-        .map(|(_, rest)| rest)
-        .unwrap_or(url.as_str());
-    let jpg_bytes = general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|e| format!("Failed decoding screenshot image: {}", e))?;
+    let (bgra, width, height) = frame?;
+    let png_bytes = encode_bgra_png(&bgra, width, height)?;
 
     let settings = state.storage.load_settings();
     let out_dir = PathBuf::from(&settings.output_directory);
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Cannot create output directory: {}", e))?;
-    let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S");
-    let out_path = out_dir.join(format!("Recora_Shot_{}.jpg", stamp));
-    std::fs::write(&out_path, &jpg_bytes)
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let out_path = unique_path(&out_dir.join(format!("Recora_Shot_{}.png", stamp)));
+    std::fs::write(&out_path, &png_bytes)
         .map_err(|e| format!("Failed saving screenshot: {}", e))?;
 
-    Ok((out_path.to_string_lossy().to_string(), jpg_bytes.len() as u64))
+    Ok((out_path.to_string_lossy().to_string(), png_bytes.len() as u64))
 }
 
 #[tauri::command]
@@ -310,6 +324,14 @@ pub async fn resume_recording(
     Ok(status)
 }
 
+/// Tells the main window that a recording could not be saved, whichever window or timer stopped it.
+fn emit_recording_error(app: &AppHandle, message: &str) {
+    // Two windows may stop the same session at once; the loser has nothing to report.
+    if message != NO_ACTIVE_SESSION {
+        let _ = app.emit("recording-error", message);
+    }
+}
+
 #[tauri::command]
 pub async fn stop_recording(
     app: AppHandle,
@@ -325,9 +347,13 @@ pub async fn stop_recording(
         let _ = main_win.set_focus();
     }
 
-    let item = state.coordinator.stop_recording(&state.storage)?;
+    let result = state.coordinator.stop_recording(&state.storage);
     let idle_status = state.coordinator.get_status();
     let _ = app.emit("recording-state-changed", &idle_status);
+    if let Err(e) = &result {
+        emit_recording_error(&app, e);
+    }
+    let item = result?;
     let _ = app.emit("recording-finished", &item);
     Ok(item)
 }
@@ -341,14 +367,17 @@ pub async fn get_recording_status(
     if status.state == "auto_stopping" {
         let warn_msg = status.warning.clone();
         close_indicator_window(&app);
-        if let Ok(item) = state.coordinator.stop_recording(&state.storage) {
-            let _ = app.emit(
-                "recording-auto-stopped",
-                serde_json::json!({
-                    "recording": item,
-                    "reason": warn_msg.unwrap_or_else(|| "Recording automatically finalized.".to_string())
-                }),
-            );
+        match state.coordinator.stop_recording(&state.storage) {
+            Ok(item) => {
+                let _ = app.emit(
+                    "recording-auto-stopped",
+                    serde_json::json!({
+                        "recording": item,
+                        "reason": warn_msg.unwrap_or_else(|| "Recording automatically finalized.".to_string())
+                    }),
+                );
+            }
+            Err(e) => emit_recording_error(&app, &e),
         }
         return Ok(state.coordinator.get_status());
     }
@@ -419,7 +448,7 @@ pub async fn trim_recording(
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("mp4");
-    let stamp = chrono::Utc::now().format("%H%M%S");
+    let stamp = chrono::Local::now().format("%H%M%S");
     let new_filename = format!("{}_trimmed_{}.{}", stem, stamp, ext);
     let out_path = parent.join(&new_filename);
 
@@ -464,10 +493,7 @@ pub async fn pick_media_file(filter_kind: String) -> Result<Option<String>, Stri
              if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.FileName }}",
             title, filter
         );
-        let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-Command", &ps_script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+        let out = run_powershell(&ps_script, &[])
             .map_err(|e| format!("Failed opening file dialog: {}", e))?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if text.is_empty() {
@@ -499,26 +525,26 @@ pub async fn generate_tts_voiceover(
         let out_dir = PathBuf::from(&settings.output_directory);
         std::fs::create_dir_all(&out_dir)
             .map_err(|e| format!("Cannot access output folder: {}", e))?;
-        let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
         let out_path = out_dir.join(format!("Recora_Voiceover_{}.wav", stamp));
-        let safe_text = cleaned.replace('\'', "''");
-        let safe_out = out_path.to_string_lossy().replace('\'', "''");
-        let clamped_rate = rate.clamp(-6, 6);
-
         let ps_script = format!(
-            "Add-Type -AssemblyName System.Speech; \
+            "$ErrorActionPreference = 'Stop'; \
+             Add-Type -AssemblyName System.Speech; \
              $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
              $s.Rate = {}; \
-             $s.SetOutputToWaveFile('{}'); \
-             $s.Speak('{}'); \
+             $s.SetOutputToWaveFile($env:RECORA_TTS_OUT); \
+             $s.Speak($env:RECORA_TTS_TEXT); \
              $s.Dispose()",
-            clamped_rate, safe_out, safe_text
+            rate.clamp(-6, 6)
         );
-        let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &ps_script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed generating voiceover: {}", e))?;
+        let out = run_powershell(
+            &ps_script,
+            &[
+                ("RECORA_TTS_TEXT", cleaned),
+                ("RECORA_TTS_OUT", &out_path.to_string_lossy()),
+            ],
+        )
+        .map_err(|e| format!("Failed generating voiceover: {}", e))?;
         if !out.status.success() || !out_path.is_file() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             return Err(format!("TTS failed: {}", stderr.trim()));
@@ -579,7 +605,7 @@ pub async fn export_editor_frame(
     } else {
         "png"
     };
-    let stamp = chrono::Utc::now().format("%H%M%S");
+    let stamp = chrono::Local::now().format("%H%M%S");
     let out_path = parent.join(format!("{}_frame_{}.{}", stem, stamp, ext));
     let out_clone = out_path.clone();
 
@@ -612,7 +638,7 @@ pub async fn export_edited_video(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("recording");
-    let stamp = chrono::Utc::now().format("%H%M%S");
+    let stamp = chrono::Local::now().format("%H%M%S");
     let new_filename = format!("{}_edited_{}.mp4", stem, stamp);
     let out_path = parent.join(&new_filename);
     let out_clone = out_path.clone();
@@ -625,6 +651,10 @@ pub async fn export_edited_video(
     })
     .await
     .map_err(|e| format!("Timeline export task failed: {}", e))??;
+    // Cropping and rotating change the dimensions, so read them back.
+    let (width, height) = probe_media(&out_path)
+        .map(|m| (m.width, m.height))
+        .unwrap_or((src.width, src.height));
 
     let new_item = RecordingItem {
         id: uuid::Uuid::new_v4().to_string(),
@@ -632,6 +662,8 @@ pub async fn export_edited_video(
         file_path: out_path.to_string_lossy().to_string(),
         created_at: chrono::Utc::now(),
         duration_seconds: out_dur.max(0.1),
+        width,
+        height,
         file_size_bytes: new_size,
         container: "MP4".to_string(),
         codec: "H.264".to_string(),
@@ -670,26 +702,34 @@ pub async fn merge_recordings(
     let parent = first_path
         .parent()
         .ok_or_else(|| "Invalid output directory.".to_string())?;
-    let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
     let new_filename = format!("Recora_Merged_{}.mp4", stamp);
     let out_path = parent.join(&new_filename);
     let out_clone = out_path.clone();
     let paths: Vec<PathBuf> = selected.iter().map(|r| PathBuf::from(&r.file_path)).collect();
-    let total_dur: f64 = selected.iter().map(|r| r.duration_seconds).sum();
+    let has_audio = selected.iter().any(|r| r.has_system_audio || r.has_mic_audio);
 
     let new_size = tokio::task::spawn_blocking(move || merge_video_recordings(&paths, &out_clone))
         .await
         .map_err(|e| format!("Merge task failed: {}", e))??;
+    let media = probe_media(&out_path)?;
 
     let new_item = RecordingItem {
         id: uuid::Uuid::new_v4().to_string(),
         filename: new_filename,
         file_path: out_path.to_string_lossy().to_string(),
         created_at: chrono::Utc::now(),
-        duration_seconds: (total_dur * 10.0).round() / 10.0,
+        duration_seconds: (media.duration * 10.0).round() / 10.0,
+        width: media.width,
+        height: media.height,
         file_size_bytes: new_size,
         container: "MP4".to_string(),
         codec: "H.264".to_string(),
+        audio_mode: if has_audio { "Mixed Audio" } else { "No Audio" }.to_string(),
+        has_system_audio: has_audio,
+        has_mic_audio: false,
+        has_separate_audio_tracks: false,
+        is_lossless: false,
         source_name: format!("Merged ({} clips)", selected.len()),
         ..first.clone()
     };
@@ -725,7 +765,7 @@ pub async fn extract_audio(
         "mp3"
     };
     let label = if track_index == 1 { "mic" } else { "system" };
-    let out_path = parent.join(format!("{}_{}_{}.{}", stem, label, chrono::Utc::now().format("%H%M%S"), ext));
+    let out_path = parent.join(format!("{}_{}_{}.{}", stem, label, chrono::Local::now().format("%H%M%S"), ext));
     let size = extract_audio_track(&src_path, track_index, ext, &out_path)?;
     Ok((out_path.to_string_lossy().to_string(), size))
 }
@@ -750,7 +790,7 @@ pub async fn export_gif(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("recording");
-    let out_path = parent.join(format!("{}_{}.gif", stem, chrono::Utc::now().format("%H%M%S")));
+    let out_path = parent.join(format!("{}_{}.gif", stem, chrono::Local::now().format("%H%M%S")));
     let size = export_recording_gif(&src_path, fps, width, &out_path)?;
     Ok((out_path.to_string_lossy().to_string(), size))
 }
@@ -776,16 +816,17 @@ pub async fn export_zoom_focus(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("recording");
-    let new_filename = format!("{}_zoom_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let new_filename = format!("{}_zoom_{}.mp4", stem, chrono::Local::now().format("%H%M%S"));
     let out_path = parent.join(&new_filename);
 
+    let media = probe_media(&src_path)?;
     let new_size = export_zoom_focus_video(
         &src_path,
         focus_x,
         focus_y,
         zoom_factor,
-        src.width.max(1280),
-        src.height.max(720),
+        media.width,
+        media.height,
         &out_path,
     )?;
 
@@ -841,7 +882,7 @@ pub async fn export_speed(
     let parent = src_path.parent().ok_or("Invalid source directory.")?;
     let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
     let tag = format!("{}x", (speed * 10.0).round() / 10.0).replace('.', "p");
-    let new_filename = format!("{}_{}_{}.mp4", stem, tag, chrono::Utc::now().format("%H%M%S"));
+    let new_filename = format!("{}_{}_{}.mp4", stem, tag, chrono::Local::now().format("%H%M%S"));
     let out_path = parent.join(&new_filename);
     let has_audio = src.has_system_audio || src.has_mic_audio;
     let new_size = export_speed_video(&src_path, speed, has_audio, &out_path)?;
@@ -869,7 +910,7 @@ pub async fn export_vertical(state: State<'_, AppState>, id: String) -> Result<R
     let src_path = PathBuf::from(&src.file_path);
     let parent = src_path.parent().ok_or("Invalid source directory.")?;
     let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
-    let new_filename = format!("{}_9x16_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let new_filename = format!("{}_9x16_{}.mp4", stem, chrono::Local::now().format("%H%M%S"));
     let out_path = parent.join(&new_filename);
     let new_size = export_vertical_shorts(&src_path, &out_path)?;
     let item = RecordingItem {
@@ -901,7 +942,7 @@ pub async fn export_watermark(
     let src_path = PathBuf::from(&src.file_path);
     let parent = src_path.parent().ok_or("Invalid source directory.")?;
     let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
-    let new_filename = format!("{}_wm_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let new_filename = format!("{}_wm_{}.mp4", stem, chrono::Local::now().format("%H%M%S"));
     let out_path = parent.join(&new_filename);
     let new_size = export_watermarked_video(&src_path, &text, &corner, &out_path)?;
     let item = RecordingItem {
@@ -929,14 +970,16 @@ pub async fn export_silence_cut(
     let src_path = PathBuf::from(&src.file_path);
     let parent = src_path.parent().ok_or("Invalid source directory.")?;
     let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording");
-    let new_filename = format!("{}_nosilence_{}.mp4", stem, chrono::Utc::now().format("%H%M%S"));
+    let new_filename = format!("{}_nosilence_{}.mp4", stem, chrono::Local::now().format("%H%M%S"));
     let out_path = parent.join(&new_filename);
     let new_size = export_remove_silence(&src_path, &out_path)?;
+    let media = probe_media(&out_path)?;
     let item = RecordingItem {
         id: uuid::Uuid::new_v4().to_string(),
         filename: new_filename,
         file_path: out_path.to_string_lossy().to_string(),
         created_at: chrono::Utc::now(),
+        duration_seconds: (media.duration * 10.0).round() / 10.0,
         file_size_bytes: new_size,
         ..src
     };
@@ -999,7 +1042,8 @@ pub async fn reveal_recording_in_folder(
     #[cfg(windows)]
     {
         Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.to_string_lossy()))
+            // Explorer only accepts quotes around the path itself, not around the whole argument.
+            .raw_arg(format!("/select,\"{}\"", path.to_string_lossy()))
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to open file location in Explorer: {}", e))?;
@@ -1059,22 +1103,17 @@ pub async fn open_output_folder(path: String) -> Result<(), String> {
 pub async fn pick_output_folder(current_dir: Option<String>) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
-        let initial = current_dir.unwrap_or_default().replace('\'', "''");
-        let ps_script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
+        let ps_script = "Add-Type -AssemblyName System.Windows.Forms; \
              $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; \
              $dlg.Description = 'Select Recora Output Folder'; \
              $dlg.ShowNewFolderButton = $true; \
-             if ('{}' -ne '' -and (Test-Path '{}')) {{ $dlg.SelectedPath = '{}' }}; \
-             if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.SelectedPath }}",
-            initial, initial, initial
-        );
-
-        let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-Command", &ps_script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
+             if ($env:RECORA_INITIAL_DIR -and (Test-Path -LiteralPath $env:RECORA_INITIAL_DIR)) { $dlg.SelectedPath = $env:RECORA_INITIAL_DIR }; \
+             if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }";
+        let out = run_powershell(
+            ps_script,
+            &[("RECORA_INITIAL_DIR", &current_dir.unwrap_or_default())],
+        )
+        .map_err(|e| format!("Failed to open folder dialog: {}", e))?;
 
         let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if selected.is_empty() {
@@ -1142,7 +1181,13 @@ pub async fn clean_temp_files(state: State<'_, AppState>) -> Result<u64, String>
 }
 
 #[tauri::command]
-pub async fn check_recoverable_recordings() -> Result<Vec<String>, String> {
+pub async fn check_recoverable_recordings(
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    // The temp files of a running session look exactly like those of a crashed one.
+    if state.coordinator.is_active() {
+        return Ok(Vec::new());
+    }
     let dir = crate::storage::temp_work_dir();
     let mut ids = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -1164,6 +1209,13 @@ pub async fn check_recoverable_recordings() -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+/// Session ids become file names, so accept nothing but the UUIDs Recora generates.
+fn validate_session_id(session_id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(session_id)
+        .map(|_| ())
+        .map_err(|_| "Invalid recovery session.".to_string())
+}
+
 #[tauri::command]
 pub async fn recover_recording(
     state: State<'_, AppState>,
@@ -1172,6 +1224,7 @@ pub async fn recover_recording(
     if state.coordinator.is_active() {
         return Err("Stop the active recording before recovering an old session.".to_string());
     }
+    validate_session_id(&session_id)?;
     let dir = crate::storage::temp_work_dir();
     let vid_path = dir.join(format!("rec_{}_video.mp4", session_id));
     if !vid_path.is_file() {
@@ -1192,11 +1245,15 @@ pub async fn recover_recording(
         tracks.push((mixed_path.clone(), "Audio".to_string()));
     }
 
+    for (path, _) in &tracks {
+        let _ = crate::audio::repair_wav_header(path);
+    }
+
     let settings = state.storage.load_settings();
     let out_dir = PathBuf::from(&settings.output_directory);
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Cannot access output folder: {}", e))?;
-    let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S");
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
     let filename = format!("Recora_Recovered_{}.mp4", stamp);
     let out_path = out_dir.join(&filename);
 
@@ -1206,6 +1263,7 @@ pub async fn recover_recording(
         &out_path,
         settings.audio_bitrate_kbps,
     )?;
+    let media = probe_media(&out_path)?;
 
     let _ = std::fs::remove_file(&vid_path);
     let _ = std::fs::remove_file(&sys_path);
@@ -1218,10 +1276,10 @@ pub async fn recover_recording(
         file_path: out_path.to_string_lossy().to_string(),
         thumbnail_data_url: None,
         created_at: chrono::Utc::now(),
-        duration_seconds: 1.0,
-        width: 0,
-        height: 0,
-        fps: settings.default_fps,
+        duration_seconds: (media.duration * 10.0).round() / 10.0,
+        width: media.width,
+        height: media.height,
+        fps: media.fps.round() as u32,
         file_size_bytes: size,
         codec: "H.264".to_string(),
         encoder_used: "Recovered".to_string(),
@@ -1246,7 +1304,14 @@ pub async fn recover_recording(
 }
 
 #[tauri::command]
-pub async fn discard_recoverable_recording(session_id: String) -> Result<(), String> {
+pub async fn discard_recoverable_recording(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    validate_session_id(&session_id)?;
+    if state.coordinator.is_active() {
+        return Err("Stop the active recording first.".to_string());
+    }
     let dir = crate::storage::temp_work_dir();
     for suffix in ["_video.mp4", "_sys.wav", "_mic.wav", "_audio.wav"] {
         let _ = std::fs::remove_file(dir.join(format!("rec_{}{}", session_id, suffix)));
@@ -1260,12 +1325,10 @@ pub async fn start_export(
     state: State<'_, AppState>,
     request: ExportRequest,
 ) -> Result<String, String> {
-    if state.export_running.load(Ordering::Relaxed) {
+    if state.export_running.swap(true, Ordering::SeqCst) {
         return Err("An export operation is already in progress.".to_string());
     }
-
     state.export_cancel_flag.store(false, Ordering::SeqCst);
-    state.export_running.store(true, Ordering::SeqCst);
 
     let cancel_flag = state.export_cancel_flag.clone();
     let running_flag = state.export_running.clone();

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal required capabilities for Recora main, region-selector, and indicator windows",
-  "windows": ["main", "region-selector", "recording-indicator"],
+  "description": "Minimal required capabilities for the Recora main window and its overlay windows",
+  "windows": ["main", "region-selector", "recording-indicator", "webcam-overlay", "screen-draw", "keystroke-overlay"],
   "permissions": [
     "core:default",
     "core:window:default",

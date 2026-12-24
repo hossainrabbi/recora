@@ -1,7 +1,7 @@
 {
   "name": "recora",
   "private": false,
-  "version": "2.2.0",
+  "version": "2.3.0",
   "license": "MIT",
   "description": "Recora — Lightweight Open-Source Windows Screen Recorder built with Tauri 2, Rust, Windows Graphics Capture, WASAPI, and FFmpeg",
   "type": "module",

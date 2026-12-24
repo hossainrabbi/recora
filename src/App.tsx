@@ -143,6 +143,8 @@ export const App: React.FC = () => {
     has_mic_audio: false,
     system_level: 0,
     mic_level: 0,
+    system_volume: 1,
+    mic_volume: 1,
     warning: null,
   });
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
@@ -363,6 +365,9 @@ export const App: React.FC = () => {
       try {
         const st = await api.getRecordingStatus();
         setRecStatus(st);
+        // The floating indicator can mute the mic too, so follow the backend's actual state.
+        if (st.has_mic_audio) setMicMutedLive(st.mic_volume === 0);
+        if (st.has_system_audio) setSysMutedLive(st.system_volume === 0);
       } catch (e) {
         console.error(e);
       }
@@ -552,6 +557,12 @@ export const App: React.FC = () => {
       )
     );
     register(
+      listen<string>("recording-error", (ev) => {
+        setBanner({ type: "error", text: ev.payload });
+        api.checkRecoverableRecordings().then(setRecoverableIds).catch(() => {});
+      })
+    );
+    register(
       listen<string>("global-shortcut-triggered", async (ev) => {
         if (ev.payload === "start_stop") {
           const current = await api.getRecordingStatus();
@@ -666,7 +677,7 @@ export const App: React.FC = () => {
       const res = await fetch(
         "https://api.github.com/repos/hossainrabbi/recora/releases/latest"
       );
-      if (!res.ok) return;
+      if (!res.ok) throw new Error(`GitHub returned ${res.status}`);
       const data = await res.json();
       const tag = String(data?.tag_name || "");
       const url = String(

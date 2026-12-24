@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
@@ -843,6 +843,14 @@ impl AudioSessionHandle {
             .store(sys_vol.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
         self.mic_vol_bits
             .store(mic_vol.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Live `(system, microphone)` gain; `0.0` means muted.
+    pub fn volumes(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.sys_vol_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.mic_vol_bits.load(Ordering::Relaxed)),
+        )
     }
 
     pub fn current_levels(&self) -> (f32, f32) {
@@ -1942,6 +1950,14 @@ fn run_synchronized_wav_mixer(
         path: wav_path,
         title: title.to_string(),
     }])
+}
+
+/// Rewrites the size fields of a WAV track from its real length. The writers only fill them in on
+/// a clean stop, so after a crash the header still claims zero audio bytes.
+pub fn repair_wav_header(path: &Path) -> std::io::Result<()> {
+    let data_bytes = std::fs::metadata(path)?.len().saturating_sub(44);
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    write_wav_header(&mut file, data_bytes.min(u32::MAX as u64) as u32)
 }
 
 fn write_wav_header<W: Write>(w: &mut W, data_bytes: u32) -> std::io::Result<()> {

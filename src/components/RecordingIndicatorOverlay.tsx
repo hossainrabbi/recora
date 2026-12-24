@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Pause, Play, Square, GripHorizontal, Mic, MicOff, Volume2 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "../api";
@@ -6,13 +6,14 @@ import { formatDuration, RecordingStatus } from "../types";
 
 export const RecordingIndicatorOverlay: React.FC = () => {
   const [status, setStatus] = useState<RecordingStatus | null>(null);
-  const [micMuted, setMicMuted] = useState<boolean>(false);
+  const lastMicVolume = useRef<number>(1);
 
   useEffect(() => {
     let active = true;
     const poll = async () => {
       try {
         const s = await api.getRecordingStatus();
+        if (s.mic_volume > 0) lastMicVolume.current = s.mic_volume;
         if (active) setStatus(s);
       } catch (e) {
         console.error(e);
@@ -25,6 +26,8 @@ export const RecordingIndicatorOverlay: React.FC = () => {
       clearInterval(id);
     };
   }, []);
+
+  const micMuted = status?.mic_volume === 0;
 
   const handleDrag = async () => {
     try {
@@ -47,10 +50,11 @@ export const RecordingIndicatorOverlay: React.FC = () => {
 
   const handleToggleMic = async () => {
     if (!status?.has_mic_audio) return;
-    const nextMuted = !micMuted;
-    setMicMuted(nextMuted);
+    // Leave the PC audio volume alone and restore the mic to the level the user had chosen.
+    const micVolume = micMuted ? lastMicVolume.current : 0;
     try {
-      await api.updateLiveAudioVolumes(1.0, nextMuted ? 0.0 : 1.0);
+      await api.updateLiveAudioVolumes(status.system_volume, micVolume);
+      setStatus({ ...status, mic_volume: micVolume });
     } catch (_) {}
   };
 

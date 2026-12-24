@@ -377,21 +377,50 @@ pub fn enumerate_windows() -> Vec<CapturableWindow> {
 }
 
 /// Captures a fast single-frame preview JPEG (Base64 data URL) for UI source confirmation.
+/// Small JPEG data URL for the live preview.
 pub fn capture_source_preview(
     mode: &str,
     monitor_handle: Option<isize>,
     window_hwnd: Option<isize>,
     region: Option<RegionRect>,
 ) -> Result<String, String> {
+    let (bgra, width, height) = capture_source_frame(mode, monitor_handle, window_hwnd, region)?;
+    encode_bgra_preview_jpeg(&bgra, width, height, 640)
+}
+
+/// Encodes a BGRA frame as a full-resolution PNG.
+pub fn encode_bgra_png(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let len = width as usize * height as usize * 4;
+    if len == 0 || bgra.len() < len {
+        return Err("Invalid frame buffer for screenshot.".to_string());
+    }
+    let rgb: Vec<u8> = bgra[..len]
+        .chunks_exact(4)
+        .flat_map(|px| [px[2], px[1], px[0]])
+        .collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgb, width, height, ExtendedColorType::Rgb8)
+        .map_err(|e| format!("Failed to encode screenshot: {}", e))?;
+    Ok(png)
+}
+
+/// Captures one full-resolution BGRA frame of the selected source.
+pub fn capture_source_frame(
+    mode: &str,
+    monitor_handle: Option<isize>,
+    window_hwnd: Option<isize>,
+    region: Option<RegionRect>,
+) -> Result<(Vec<u8>, u32, u32), String> {
     init_dpi_awareness();
-    let (bgra, width, height) = match mode {
+    match mode {
         "window" => {
             let hwnd_val = window_hwnd.ok_or("No window selected for preview.")?;
-            capture_window_frame_by_handle(hwnd_val, false)?
+            capture_window_frame_by_handle(hwnd_val, false)
         }
         "region" => {
             let reg = region.ok_or("No custom region configured.")?;
-            capture_screen_rect_gdi(reg.x, reg.y, reg.width.max(64), reg.height.max(64), false)?
+            capture_screen_rect_gdi(reg.x, reg.y, reg.width.max(64), reg.height.max(64), false)
         }
         _ => {
             let monitors = enumerate_monitors();
@@ -404,11 +433,9 @@ pub fn capture_source_preview(
                 monitors.into_iter().next()
             }
             .ok_or("No display found.")?;
-            capture_screen_rect_gdi(mon.x, mon.y, mon.width, mon.height, false)?
+            capture_screen_rect_gdi(mon.x, mon.y, mon.width, mon.height, false)
         }
-    };
-
-    encode_bgra_preview_jpeg(&bgra, width, height, 640)
+    }
 }
 
 pub fn encode_bgra_preview_jpeg(

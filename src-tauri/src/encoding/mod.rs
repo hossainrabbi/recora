@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, OnceLock,
+    Arc,
 };
 use std::time::Instant;
 
@@ -30,7 +30,14 @@ impl CommandNoWindowExt for Command {
 #[cfg(not(windows))]
 const CREATE_NO_WINDOW: u32 = 0;
 
-static CACHED_CAPABILITIES: OnceLock<EncoderCapabilities> = OnceLock::new();
+static CACHED_CAPABILITIES: parking_lot::Mutex<Option<EncoderCapabilities>> =
+    parking_lot::Mutex::new(None);
+
+/// Broadcast loudness. `loudnorm` upsamples to 192 kHz internally, so bring the rate back down.
+const LOUDNORM: &str = "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000";
+
+/// Peak limiter for summed tracks; `level=0` keeps it from re-amplifying quiet audio.
+const MIX_LIMITER: &str = "alimiter=limit=0.95:level=0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncoderInfo {
@@ -185,12 +192,15 @@ fn find_file_recursive(dir: &Path, target_name: &str, max_depth: u32) -> Option<
 
 pub fn get_encoder_capabilities(force_refresh: bool) -> EncoderCapabilities {
     if !force_refresh {
-        if let Some(cached) = CACHED_CAPABILITIES.get() {
+        if let Some(cached) = CACHED_CAPABILITIES.lock().as_ref() {
             return cached.clone();
         }
     }
     let caps = probe_encoder_capabilities();
-    let _ = CACHED_CAPABILITIES.set(caps.clone());
+    // Do not remember a missing FFmpeg, so installing it is noticed without a restart.
+    if caps.ffmpeg_available {
+        *CACHED_CAPABILITIES.lock() = Some(caps.clone());
+    }
     caps
 }
 
@@ -292,7 +302,8 @@ fn test_encoder_works(ffmpeg_path: &Path, encoder_id: &str) -> bool {
             "-f",
             "lavfi",
             "-i",
-            "color=c=black:s=128x128:r=30",
+            // Larger than every hardware minimum (NVENC rejects frames under ~145 px wide).
+            "color=c=black:s=640x360:r=30",
             "-frames:v",
             "1",
             "-c:v",
@@ -526,6 +537,18 @@ impl RealtimeVideoEncoder {
             ]);
         }
 
+        // Fragmented MP4 with a keyframe every 2 s: a plain MP4 is unreadable until its index is
+        // written at the very end, so a crash or power cut would lose the whole recording.
+        args.extend([
+            "-g".into(),
+            (fps * 2).max(1).to_string(),
+            "-movflags".into(),
+            "+frag_keyframe+empty_moov+default_base_moof".into(),
+            "-flush_packets".into(),
+            "1".into(),
+            "-f".into(),
+            "mp4".into(),
+        ]);
         args.push(temp_video_path.to_string_lossy().to_string());
 
         let mut child = Command::new(ffmpeg_path)
@@ -703,11 +726,12 @@ pub fn finalize_recording_mux_tracks_ext(
                 filters.push("highpass=f=80,afftdn=nf=-25");
             }
             if normalize_audio {
-                filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
+                filters.push(LOUDNORM);
             }
-            if !filters.is_empty() {
-                args.extend([format!("-filter:a:{}", idx), filters.join(",")]);
-            }
+            // Pad short audio with silence so `-shortest` ends at the last video frame instead of
+            // cutting video off whenever an audio track is a little shorter.
+            filters.push("apad");
+            args.extend([format!("-filter:a:{}", idx), filters.join(",")]);
         }
 
         args.push("-shortest".into());
@@ -815,7 +839,7 @@ where
         if p == src_path {
             return Err("Export destination cannot overwrite the original recording.".to_string());
         }
-        p
+        crate::storage::unique_path(&p)
     } else {
         let stem = src_path
             .file_stem()
@@ -829,7 +853,7 @@ where
         let parent = src_path
             .parent()
             .ok_or("Invalid source parent directory.")?;
-        let timestamp = chrono::Utc::now().format("%H%M%S");
+        let timestamp = chrono::Local::now().format("%H%M%S");
         parent.join(format!("{}_{}_{}.{}", stem, suffix, timestamp, ext))
     };
 
@@ -1538,7 +1562,7 @@ pub fn export_vertical_shorts(source_path: &Path, output_path: &Path) -> Result<
     }
 
     let fc = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bg];\
-              [0:v]scale=1080:-2:force_original_aspect_ratio=decrease[fg];\
+              [0:v]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];\
               [bg][fg]overlay=(W-w)/2:(H-h)/2[v]";
 
     let out = Command::new(&ffmpeg_path)
@@ -1582,6 +1606,52 @@ pub fn export_vertical_shorts(source_path: &Path, output_path: &Path) -> Result<
     validate_video_file(output_path)
 }
 
+/// Escapes a value for use, unquoted, as a filter option inside a filtergraph: once for the
+/// filter's option parser (`\\ ' :`), then once for the graph parser (`\\ ' [ ] , ;`).
+fn escape_filter_value(value: &str) -> String {
+    let escape = |s: &str, special: &str| -> String {
+        let mut out = String::with_capacity(s.len() + 8);
+        for c in s.chars() {
+            if special.contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    escape(&escape(value, "\\':"), "\\'[],;")
+}
+
+/// Escapes a file path for a filter option (forward slashes work on Windows too).
+fn escape_filter_path(path: &str) -> String {
+    if cfg!(windows) {
+        escape_filter_value(&path.replace('\\', "/"))
+    } else {
+        escape_filter_value(path)
+    }
+}
+
+/// Start of a `drawtext` filter for literal user text, with a font that can display it.
+/// `drawtext` has no font fallback, so Bangla/Hindi etc. would otherwise render as empty boxes.
+fn drawtext_base(text: &str) -> String {
+    let indic = text.chars().any(|c| ('\u{0900}'..='\u{0DFF}').contains(&c));
+    let candidates: &[&str] = if indic {
+        &[
+            "C:/Windows/Fonts/Nirmala.ttc",
+            "C:/Windows/Fonts/Nirmala.ttf",
+            "C:/Windows/Fonts/vrinda.ttf",
+        ]
+    } else {
+        &["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
+    };
+    let font = candidates
+        .iter()
+        .find(|p| Path::new(p).is_file())
+        .map(|p| format!(":fontfile={}", escape_filter_path(p)))
+        .unwrap_or_default();
+    format!("drawtext=text={}:expansion=none{}", escape_filter_value(text), font)
+}
+
 /// Burns a crisp text watermark badge into the selected corner of a recording.
 pub fn export_watermarked_video(
     source_path: &Path,
@@ -1594,12 +1664,8 @@ pub fn export_watermarked_video(
         return Err(format!("Source file '{}' does not exist.", source_path.display()));
     }
 
-    let safe_text: String = text
-        .trim()
-        .replace('\\', "\\\\")
-        .replace(':', "\\:")
-        .replace('\'', "");
-    if safe_text.is_empty() {
+    let text = text.trim();
+    if text.is_empty() {
         return Err("Watermark text cannot be empty.".to_string());
     }
 
@@ -1611,8 +1677,8 @@ pub fn export_watermarked_video(
     };
 
     let vf = format!(
-        "drawtext=text='{}':x={}:y={}:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.48:boxborderw=10",
-        safe_text, x, y
+        "{}:x={}:y={}:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.48:boxborderw=10",
+        drawtext_base(text), x, y
     );
 
     let out = Command::new(&ffmpeg_path)
@@ -1656,39 +1722,142 @@ pub fn export_watermarked_video(
     validate_video_file(output_path)
 }
 
-/// Reduces long dead-air silent pauses from a recording using FFmpeg `silenceremove`.
+/// Parses `silencedetect` log output into `(start, end)` pairs.
+fn parse_silences(log: &str, duration: f64) -> Vec<(f64, f64)> {
+    let number_after = |line: &str, key: &str| -> Option<f64> {
+        line.split_once(key)?.1.split_whitespace().next()?.parse().ok()
+    };
+    let mut silences = Vec::new();
+    let mut open: Option<f64> = None;
+    for line in log.lines() {
+        if let Some(start) = number_after(line, "silence_start:") {
+            open = Some(start.max(0.0));
+        } else if let Some(end) = number_after(line, "silence_end:") {
+            if let Some(start) = open.take() {
+                silences.push((start, end));
+            }
+        }
+    }
+    if let Some(start) = open {
+        silences.push((start, duration));
+    }
+    silences
+}
+
+/// Video frame ranges `[from, to)` to keep once the silences are cut out, leaving a short pause
+/// around speech so words are not clipped.
+fn frames_to_keep(silences: &[(f64, f64)], duration: f64, fps: f64) -> Vec<(u64, u64)> {
+    const PADDING: f64 = 0.15;
+    // Bounds the filter length well below the Windows command-line limit.
+    const MAX_CUTS: usize = 200;
+
+    let mut cuts: Vec<(f64, f64)> = silences
+        .iter()
+        .map(|&(s, e)| {
+            let s = if s <= 0.05 { 0.0 } else { s + PADDING };
+            let e = if e >= duration - 0.05 { duration } else { e - PADDING };
+            (s, e)
+        })
+        .filter(|(s, e)| e - s > 0.1)
+        .collect();
+    if cuts.len() > MAX_CUTS {
+        cuts.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
+        cuts.truncate(MAX_CUTS);
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    let frame = |t: f64| (t * fps).round() as u64;
+    let mut keep = Vec::new();
+    let mut from = 0u64;
+    for (s, e) in cuts {
+        if frame(s) > from {
+            keep.push((from, frame(s)));
+        }
+        from = frame(e);
+    }
+    if frame(duration) > from {
+        keep.push((from, frame(duration)));
+    }
+    keep
+}
+
+/// Cuts long silent pauses out of the picture and every audio track together, so they stay in sync.
+/// A pause only counts if all audio tracks are silent.
 pub fn export_remove_silence(source_path: &Path, output_path: &Path) -> Result<u64, String> {
     let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for silence removal.")?;
     if !source_path.is_file() {
         return Err(format!("Source file '{}' does not exist.", source_path.display()));
     }
+    let media = probe_media(source_path)?;
+    if media.audio_streams == 0 {
+        return Err("This recording has no audio, so there are no silent pauses to cut.".to_string());
+    }
 
-    let af = "silenceremove=start_periods=1:start_duration=0.4:start_threshold=-40dB:stop_periods=-1:stop_duration=0.8:stop_threshold=-40dB";
+    let labels: Vec<String> = (0..media.audio_streams).map(|i| format!("0:a:{}", i)).collect();
+    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let detect = Command::new(&ffmpeg_path)
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(source_path)
+        .args([
+            "-filter_complex",
+            &format!("{},silencedetect=noise=-40dB:d=0.8[a]", amix_filter(&label_refs)),
+            "-map",
+            "[a]",
+            "-f",
+            "null",
+            "-",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg silence detection: {}", e))?;
+    let log = String::from_utf8_lossy(&detect.stderr);
+    if !detect.status.success() {
+        return Err(format!("Silence detection failed: {}", log.trim()));
+    }
+
+    let silences = parse_silences(&log, media.duration);
+    let keep = frames_to_keep(&silences, media.duration, media.fps);
+    let total_frames = (media.duration * media.fps).round() as u64;
+    if keep.is_empty() {
+        return Err("The whole recording is silent, so nothing would be left.".to_string());
+    }
+    if keep == [(0, total_frames)] {
+        return Err("No silent pauses longer than 0.8 seconds were found.".to_string());
+    }
+
+    let fps = media.fps;
+    let video_expr: Vec<String> = keep
+        .iter()
+        .map(|&(a, b)| format!("between(n,{},{})", a, b - 1))
+        .collect();
+    let audio_expr: Vec<String> = keep
+        .iter()
+        .map(|&(a, b)| format!("between(t,{:.3},{:.3})", a as f64 / fps, b as f64 / fps - 0.003))
+        .collect();
+    let mut graph = format!(
+        "[0:v:0]fps={fps},select='{}',setpts=N/({fps}*TB)[v]",
+        video_expr.join("+")
+    );
+    let mut maps: Vec<String> = vec!["-map".into(), "[v]".into()];
+    for i in 0..media.audio_streams {
+        // `aselect` keeps or drops whole audio frames; 5 ms ones make the cuts precise.
+        graph.push_str(&format!(
+            ";[0:a:{i}]aresample=48000,asetnsamples=n=240,aselect='{}',asetpts=N/SR/TB[a{i}]",
+            audio_expr.join("+")
+        ));
+        maps.extend(["-map".into(), format!("[a{}]", i)]);
+    }
 
     let out = Command::new(&ffmpeg_path)
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(source_path)
+        .args(["-filter_complex", &graph])
+        .args(&maps)
         .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            &source_path.to_string_lossy(),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            "-af",
-            af,
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            &output_path.to_string_lossy(),
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a",
+            "aac", "-b:a", "192k", "-movflags", "+faststart",
         ])
+        .arg(output_path)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Failed running FFmpeg silence removal: {}", e))?;
@@ -1899,6 +2068,58 @@ fn locate_ffprobe_for(ffmpeg_path: &Path) -> Option<PathBuf> {
         return Some(PathBuf::from(exe_name));
     }
     None
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaInfo {
+    pub duration: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub audio_streams: usize,
+}
+
+/// Reads real duration, dimensions, frame rate and audio stream count with ffprobe.
+pub fn probe_media(path: &Path) -> Result<MediaInfo, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found.")?;
+    let ffprobe_path = locate_ffprobe_for(&ffmpeg_path)
+        .ok_or("ffprobe was not found. It ships with FFmpeg; please reinstall FFmpeg.")?;
+    let out = Command::new(&ffprobe_path)
+        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running ffprobe: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "'{}' could not be read: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Unexpected ffprobe output: {}", e))?;
+    let streams = json["streams"].as_array().cloned().unwrap_or_default();
+    let video = streams
+        .iter()
+        .find(|s| s["codec_type"] == "video")
+        .ok_or_else(|| format!("'{}' has no video stream.", path.display()))?;
+    let fps = video["r_frame_rate"]
+        .as_str()
+        .and_then(|r| r.split_once('/'))
+        .and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?))
+        .filter(|f| f.is_finite() && *f >= 1.0)
+        .unwrap_or(30.0);
+    Ok(MediaInfo {
+        duration: json["format"]["duration"]
+            .as_str()
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0.0),
+        width: video["width"].as_u64().unwrap_or(0) as u32,
+        height: video["height"].as_u64().unwrap_or(0) as u32,
+        fps,
+        audio_streams: streams.iter().filter(|s| s["codec_type"] == "audio").count(),
+    })
 }
 
 fn extract_audio_waveform(
@@ -2187,6 +2408,89 @@ pub fn export_frame_image(
     Ok(size)
 }
 
+/// Sums labelled audio streams at their original loudness (plain `amix` divides each by the number
+/// of inputs, which made every mixed export quieter).
+fn amix_filter(labels: &[&str]) -> String {
+    let inputs: String = labels.iter().map(|l| format!("[{}]", l)).collect();
+    format!(
+        "{}amix=inputs={}:duration=longest:normalize=0,{}",
+        inputs,
+        labels.len(),
+        MIX_LIMITER
+    )
+}
+
+fn clip_output_speed(clip: &EditorVideoClip, global_speed: f64) -> f64 {
+    (clip.speed.clamp(0.5, 2.0) * global_speed).clamp(0.5, 4.0)
+}
+
+fn clip_play_seconds(clip: &EditorVideoClip, global_speed: f64) -> f64 {
+    (clip.end - clip.start).max(0.05) / clip_output_speed(clip, global_speed)
+}
+
+fn clip_freeze_seconds(clip: &EditorVideoClip) -> f64 {
+    if clip.freeze_duration > 0.05 {
+        clip.freeze_duration.min(10.0)
+    } else {
+        0.0
+    }
+}
+
+/// Text, blur and zoom items are placed on the *source* recording's timeline, but filters run after
+/// clips were cut, reordered in time and sped up. Returns where `[start, end]` ends up in the output.
+fn source_range_to_output(
+    kept_clips: &[EditorVideoClip],
+    global_speed: f64,
+    start: f64,
+    end: f64,
+) -> Vec<(f64, f64)> {
+    let mut ranges: Vec<(f64, f64)> = Vec::new();
+    let mut offset = 0.0f64;
+    for clip in kept_clips {
+        let speed = clip_output_speed(clip, global_speed);
+        let play = clip_play_seconds(clip, global_speed);
+        let freeze = clip_freeze_seconds(clip);
+        let from = start.max(clip.start);
+        let to = end.min(clip.end);
+        if to > from {
+            let (a, mut b) = if clip.reverse {
+                ((clip.end - to) / speed, (clip.end - from) / speed)
+            } else {
+                ((from - clip.start) / speed, (to - clip.start) / speed)
+            };
+            // Whatever covers the clip's last frame also covers its freeze frame.
+            if b >= play - 0.05 {
+                b = play + freeze;
+            }
+            let (a, b) = (offset + a, offset + b);
+            match ranges.last_mut() {
+                Some(last) if a - last.1 < 0.001 => last.1 = b,
+                _ => ranges.push((a, b)),
+            }
+        }
+        offset += play + freeze;
+    }
+    ranges
+}
+
+/// `enable=` expression for a source-time range, or `None` if all of it was cut away.
+fn enable_on_output(
+    kept_clips: &[EditorVideoClip],
+    global_speed: f64,
+    start: f64,
+    end: f64,
+) -> Option<String> {
+    let ranges = source_range_to_output(kept_clips, global_speed, start, end);
+    if ranges.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = ranges
+        .iter()
+        .map(|(a, b)| format!("between(t,{:.3},{:.3})", a, b))
+        .collect();
+    Some(parts.join("+"))
+}
+
 fn atempo_chain(speed: f64) -> String {
     let mut s = speed.clamp(0.25, 4.0);
     let mut parts = Vec::new();
@@ -2230,9 +2534,9 @@ pub fn export_timeline_edit(
     let mut total_out_duration = 0.0f64;
 
     for (i, clip) in kept_clips.iter().enumerate() {
-        let clip_speed = (clip.speed.clamp(0.5, 2.0) * global_speed).clamp(0.5, 4.0);
-        let seg_dur = (clip.end - clip.start).max(0.05);
-        total_out_duration += (seg_dur / clip_speed) + clip.freeze_duration.max(0.0);
+        let clip_speed = clip_output_speed(clip, global_speed);
+        let freeze = clip_freeze_seconds(clip);
+        total_out_duration += clip_play_seconds(clip, global_speed) + freeze;
         let mut c_fx = format!(
             "trim=start={:.3}:end={:.3},setpts=(PTS-STARTPTS)/{:.4}",
             clip.start.max(0.0),
@@ -2242,10 +2546,10 @@ pub fn export_timeline_edit(
         if clip.reverse {
             c_fx.push_str(",reverse");
         }
-        if clip.freeze_duration > 0.05 {
+        if freeze > 0.0 {
             c_fx.push_str(&format!(
-                ",tpad=stop_mode=clone:stop_duration={:.2}",
-                clip.freeze_duration.min(10.0)
+                ",tpad=stop_mode=clone:stop_duration={:.3}",
+                freeze
             ));
         }
         filters.push(format!("[0:v:0]{}[v{}]", c_fx, i));
@@ -2315,17 +2619,44 @@ pub fn export_timeline_edit(
     if let Some(ref lut_p) = project.lut_cube_path {
         let trimmed = lut_p.trim();
         if !trimmed.is_empty() && Path::new(trimmed).is_file() {
-            let escaped = trimmed.replace('\\', "/").replace(':', "\\:");
-            v_fx.push(format!("lut3d=file='{}'", escaped));
+            v_fx.push(format!("lut3d=file={}", escape_filter_path(trimmed)));
         }
     }
+
+    // Zooms: overlay an enlarged crop over the frame while each keyframe is active. (Resizing the
+    // frame itself does not work: `crop` fixes its size and offset from the first frame.) The
+    // enlarged copy is a few pixels oversized so rounding can never leave an uncovered edge.
+    if v_fx.is_empty() {
+        v_fx.push("null".to_string());
+    }
+    let mut zoom_lbl = "vz".to_string();
+    filters.push(format!("[vbase]{}[{}]", v_fx.join(","), zoom_lbl));
+    v_fx.clear();
+    for (z_idx, zk) in project.zoom_keyframes.iter().enumerate() {
+        let sc = zk.scale.clamp(1.0, 3.0);
+        let Some(enable) = enable_on_output(&kept_clips, global_speed, zk.start, zk.end) else {
+            continue;
+        };
+        if sc < 1.05 {
+            continue;
+        }
+        let next_lbl = format!("vz{}", z_idx);
+        filters.push(format!("[{}]split=2[{next_lbl}a][{next_lbl}b]", zoom_lbl));
+        filters.push(format!(
+            "[{next_lbl}b]crop=w=iw/{sc:.3}:h=ih/{sc:.3}:x=(iw-ow)*{:.3}:y=(ih-oh)*{:.3},scale=w=ceil(iw*{sc:.3})+8:h=ceil(ih*{sc:.3})+8[{next_lbl}c]",
+            zk.x_pct.clamp(0.0, 1.0),
+            zk.y_pct.clamp(0.0, 1.0),
+        ));
+        filters.push(format!(
+            "[{next_lbl}a][{next_lbl}c]overlay=0:0:enable='{}'[{next_lbl}]",
+            enable
+        ));
+        zoom_lbl = next_lbl;
+    }
+
     if let Some(ref text) = project.watermark_text {
         let cleaned = text.trim();
         if !cleaned.is_empty() {
-            let escaped = cleaned
-                .replace('\\', "\\\\")
-                .replace(':', "\\:")
-                .replace('\'', "\\'");
             let (x_pos, y_pos) = match project.watermark_position.as_deref().unwrap_or("bottom-right")
             {
                 "top-left" => ("24", "24"),
@@ -2334,27 +2665,26 @@ pub fn export_timeline_edit(
                 _ => ("w-tw-24", "h-th-24"),
             };
             v_fx.push(format!(
-                "drawtext=text='{}':fontsize=24:fontcolor=white@0.9:x={}:y={}:box=1:boxcolor=black@0.45:boxborderw=8",
-                escaped, x_pos, y_pos
+                "{}:fontsize=24:fontcolor=white@0.9:x={}:y={}:box=1:boxcolor=black@0.45:boxborderw=8",
+                drawtext_base(cleaned), x_pos, y_pos
             ));
         }
     }
     // Timed text overlays
     for tt in &project.timed_texts {
         let cleaned = tt.text.trim();
-        if cleaned.is_empty() || tt.end <= tt.start {
+        if cleaned.is_empty() {
             continue;
         }
-        let escaped = cleaned
-            .replace('\\', "\\\\")
-            .replace(':', "\\:")
-            .replace('\'', "\\'");
+        let Some(enable) = enable_on_output(&kept_clips, global_speed, tt.start, tt.end) else {
+            continue;
+        };
         let x_ratio = tt.x_pct.clamp(0.0, 1.0);
         let y_ratio = tt.y_pct.clamp(0.0, 1.0);
         let fs_sz = tt.font_size.clamp(12, 96);
         v_fx.push(format!(
-            "drawtext=text='{}':fontsize={}:fontcolor=white:x=(w-tw)*{:.3}:y=(h-th)*{:.3}:box=1:boxcolor=black@0.55:boxborderw=10:enable='between(t,{:.2},{:.2})'",
-            escaped, fs_sz, x_ratio, y_ratio, tt.start.max(0.0), tt.end
+            "{}:fontsize={}:fontcolor=white:x=(w-tw)*{:.3}:y=(h-th)*{:.3}:box=1:boxcolor=black@0.55:boxborderw=10:enable='{}'",
+            drawtext_base(cleaned), fs_sz, x_ratio, y_ratio, enable
         ));
     }
 
@@ -2362,25 +2692,7 @@ pub fn export_timeline_edit(
     if let Some(ref srt) = project.srt_path {
         let trimmed = srt.trim();
         if !trimmed.is_empty() && Path::new(trimmed).is_file() {
-            let escaped = trimmed.replace('\\', "/").replace(':', "\\:");
-            v_fx.push(format!("subtitles='{}'", escaped));
-        }
-    }
-
-    // Zoom keyframes (take first active keyframe via dynamic scale/crop expression)
-    if let Some(zk) = project.zoom_keyframes.first() {
-        let sc = zk.scale.clamp(1.05, 3.0);
-        if sc > 1.05 && zk.end > zk.start {
-            let cx = zk.x_pct.clamp(0.1, 0.9);
-            let cy = zk.y_pct.clamp(0.1, 0.9);
-            v_fx.push(format!(
-                "scale=w='if(between(t,{:.2},{:.2}),iw*{:.2},iw)':h='if(between(t,{:.2},{:.2}),ih*{:.2},ih)':eval=frame,crop=w='if(between(t,{:.2},{:.2}),iw/{:.2},iw)':h='if(between(t,{:.2},{:.2}),ih/{:.2},ih)':x='(iw-ow)*{:.2}':y='(ih-oh)*{:.2}'",
-                zk.start.max(0.0), zk.end, sc,
-                zk.start.max(0.0), zk.end, sc,
-                zk.start.max(0.0), zk.end, sc,
-                zk.start.max(0.0), zk.end, sc,
-                cx, cy
-            ));
+            v_fx.push(format!("subtitles=filename={}", escape_filter_path(trimmed)));
         }
     }
 
@@ -2414,15 +2726,21 @@ pub fn export_timeline_edit(
 
     v_fx.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string());
     let mut cur_v_lbl = "vpre".to_string();
-    filters.push(format!("[vbase]{}[{}]", v_fx.join(","), cur_v_lbl));
+    filters.push(format!("[{}]{}[{}]", zoom_lbl, v_fx.join(","), cur_v_lbl));
 
     // Blur / Privacy Box Regions (timed overlay with boxblur)
     let valid_blurs: Vec<&EditorBlurRegion> = project
         .blur_regions
         .iter()
-        .filter(|b| b.end > b.start && b.w_pct > 0.01 && b.h_pct > 0.01)
+        .filter(|b| b.w_pct > 0.01 && b.h_pct > 0.01)
         .collect();
     for (b_idx, b) in valid_blurs.iter().enumerate() {
+        // Privacy blur errs on the side of one extra frame at either end, never one too few.
+        let Some(enable) =
+            enable_on_output(&kept_clips, global_speed, b.start - 0.05, b.end + 0.05)
+        else {
+            continue;
+        };
         let strength = b.strength.clamp(4, 32);
         let base_lbl = format!("vb{}base", b_idx);
         let crop_lbl = format!("vb{}crop", b_idx);
@@ -2434,12 +2752,12 @@ pub fn export_timeline_edit(
         let h_p = b.h_pct.clamp(0.02, 1.0 - y_p);
         filters.push(format!("[{}]split=2[{}][{}]", cur_v_lbl, base_lbl, crop_lbl));
         filters.push(format!(
-            "[{}]crop=iw*{:.3}:ih*{:.3}:iw*{:.3}:ih*{:.3},boxblur={}:2[{}]",
-            crop_lbl, w_p, h_p, x_p, y_p, strength, blur_lbl
+            "[{}]crop=iw*{:.3}:ih*{:.3}:iw*{:.3}:ih*{:.3},boxblur=lr=min({s}\\,min(w\\,h)/2-1):lp=2:cr=min({s}\\,min(cw\\,ch)/2-1):cp=2[{}]",
+            crop_lbl, w_p, h_p, x_p, y_p, blur_lbl, s = strength
         ));
         filters.push(format!(
-            "[{}][{}]overlay=W*{:.3}:H*{:.3}:enable='between(t,{:.2},{:.2})'[{}]",
-            base_lbl, blur_lbl, x_p, y_p, b.start.max(0.0), b.end, next_lbl
+            "[{}][{}]overlay=W*{:.3}:H*{:.3}:enable='{}'[{}]",
+            base_lbl, blur_lbl, x_p, y_p, enable, next_lbl
         ));
         cur_v_lbl = next_lbl;
     }
@@ -2454,19 +2772,26 @@ pub fn export_timeline_edit(
         if track.linked {
             let mut a_concat_inputs = String::new();
             for (i, clip) in kept_clips.iter().enumerate() {
-                let clip_speed = (clip.speed.clamp(0.5, 2.0) * global_speed).clamp(0.5, 4.0);
+                let clip_speed = clip_output_speed(clip, global_speed);
                 let seg_label = format!("a{}c{}", t_idx, i);
-                let speed_f = if (clip_speed - 1.0).abs() > 0.01 {
-                    format!(",{}", atempo_chain(clip_speed))
-                } else {
-                    String::new()
-                };
+                let mut seg_fx = String::new();
+                if clip.reverse {
+                    seg_fx.push_str(",areverse");
+                }
+                if (clip_speed - 1.0).abs() > 0.001 {
+                    seg_fx.push_str(&format!(",{}", atempo_chain(clip_speed)));
+                }
+                // Match the picture's length exactly (including a freeze frame), otherwise every
+                // later clip's audio would play early.
+                let seg_len =
+                    clip_play_seconds(clip, global_speed) + clip_freeze_seconds(clip);
+                seg_fx.push_str(&format!(",apad,atrim=end={:.3}", seg_len));
                 filters.push(format!(
                     "[0:a:{}]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS{}[{}]",
                     track.stream_index,
                     clip.start.max(0.0),
                     clip.end,
-                    speed_f,
+                    seg_fx,
                     seg_label
                 ));
                 a_concat_inputs.push_str(&format!("[{}]", seg_label));
@@ -2506,11 +2831,11 @@ pub fn export_timeline_edit(
             a_fx.push(format!("volume={:.2}", track.volume.clamp(0.0, 2.5)));
         }
         if track.normalize {
-            a_fx.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
+            a_fx.push(LOUDNORM.to_string());
         }
         match track.voice_fx.as_str() {
-            "deep" => a_fx.push("asetrate=48000*0.80,aresample=48000,atempo=1.25".to_string()),
-            "chipmunk" => a_fx.push("asetrate=48000*1.32,aresample=48000,atempo=0.76".to_string()),
+            "deep" => a_fx.push("aresample=48000,asetrate=48000*0.80,aresample=48000,atempo=1.25".to_string()),
+            "chipmunk" => a_fx.push("aresample=48000,asetrate=48000*1.32,aresample=48000,atempo=0.76".to_string()),
             "echo" => a_fx.push("aecho=0.8:0.88:220:0.4".to_string()),
             "bass" => a_fx.push("bass=g=8:f=110".to_string()),
             _ => {}
@@ -2525,7 +2850,7 @@ pub fn export_timeline_edit(
             a_fx.push(format!("equalizer=f=8000:width_type=o:width=1.5:g={:.1}", track.eq_high_db.clamp(-12.0, 12.0)));
         }
         if track.limiter_enabled {
-            a_fx.push("alimiter=limit=0.95".to_string());
+            a_fx.push(MIX_LIMITER.to_string());
         }
         if track.fade_in > 0.05 {
             a_fx.push(format!("afade=t=in:st=0:d={:.2}", track.fade_in.min(10.0)));
@@ -2620,27 +2945,28 @@ pub fn export_timeline_edit(
         final_v_lbl.to_string(),
     ]);
 
+    let graph_idx = args.iter().position(|a| a == "-filter_complex").unwrap() + 1;
     if out_audio_labels.len() > 1 && project.auto_ducking {
-        let last_idx = args.iter().position(|a| a == "-filter_complex").unwrap() + 1;
-        let bg = &out_audio_labels[0].0;
-        let sc = &out_audio_labels[1].0;
-        args[last_idx].push_str(&format!(
-            ";[{}][{}]sidechaincompress=threshold=0.04:ratio=6:attack=50:release=350[bgduck];[bgduck][{}]amix=inputs=2:duration=longest:dropout_transition=2[amixed]",
-            bg, sc, sc
+        // Lower the background while someone speaks: added music under everything else, or
+        // without music the first track (system audio) under the remaining ones (microphone).
+        let bg = if has_extra_music { out_audio_labels.len() - 1 } else { 0 };
+        let voices: Vec<&str> = out_audio_labels
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != bg)
+            .map(|(_, (l, _))| l.as_str())
+            .collect();
+        args[graph_idx].push_str(&format!(
+            ";{},asplit=2[voicekey][voicemix];[{}][voicekey]sidechaincompress=threshold=0.04:ratio=6:attack=50:release=350[bgduck];{}[amixed]",
+            amix_filter(&voices),
+            out_audio_labels[bg].0,
+            amix_filter(&["bgduck", "voicemix"]),
         ));
         args.push("-map".to_string());
         args.push("[amixed]".to_string());
     } else if out_audio_labels.len() > 1 && !project.keep_separate_tracks {
-        let mix_in: String = out_audio_labels
-            .iter()
-            .map(|(l, _)| format!("[{}]", l))
-            .collect();
-        let last_idx = args.iter().position(|a| a == "-filter_complex").unwrap() + 1;
-        args[last_idx].push_str(&format!(
-            ";{}amix=inputs={}:duration=longest:dropout_transition=2[amixed]",
-            mix_in,
-            out_audio_labels.len()
-        ));
+        let labels: Vec<&str> = out_audio_labels.iter().map(|(l, _)| l.as_str()).collect();
+        args[graph_idx].push_str(&format!(";{}[amixed]", amix_filter(&labels)));
         args.push("-map".to_string());
         args.push("[amixed]".to_string());
     } else {
@@ -2699,56 +3025,75 @@ pub fn export_timeline_edit(
     Ok((size, (total_out_duration * 10.0).round() / 10.0))
 }
 
-/// Concatenates two or more recordings into a single MP4 using FFmpeg concat demuxer.
+/// Joins two or more recordings into a single MP4. Clips may differ in resolution, frame rate and
+/// audio tracks: each is fitted into the first clip's frame, and all of its tracks are mixed.
 pub fn merge_video_recordings(paths: &[PathBuf], output_path: &Path) -> Result<u64, String> {
     if paths.len() < 2 {
         return Err("Select at least 2 recordings to merge.".to_string());
     }
     let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found.")?;
-    let list_path = std::env::temp_dir().join(format!("recora_merge_{}.txt", uuid::Uuid::new_v4()));
-    let mut content = String::new();
+    let mut clips = Vec::with_capacity(paths.len());
     for p in paths {
         if !p.is_file() {
             return Err(format!("Recording file missing: {}", p.display()));
         }
-        let escaped = p.to_string_lossy().replace('\'', "'\\''");
-        content.push_str(&format!("file '{}'\n", escaped));
+        clips.push(probe_media(p)?);
     }
-    fs::write(&list_path, content).map_err(|e| format!("Failed writing merge list: {}", e))?;
 
-    let out = Command::new(&ffmpeg_path)
+    let (w, h) = ((clips[0].width & !1).max(2), (clips[0].height & !1).max(2));
+    let fps = clips[0].fps.clamp(1.0, 120.0);
+    let any_audio = clips.iter().any(|c| c.audio_streams > 0);
+
+    let mut graph: Vec<String> = Vec::new();
+    let mut concat_inputs = String::new();
+    for (i, clip) in clips.iter().enumerate() {
+        graph.push(format!(
+            "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
+        ));
+        concat_inputs.push_str(&format!("[v{i}]"));
+        if any_audio {
+            let source = if clip.audio_streams == 0 {
+                "anullsrc=r=48000:cl=stereo".to_string()
+            } else {
+                let labels: Vec<String> =
+                    (0..clip.audio_streams).map(|a| format!("{}:a:{}", i, a)).collect();
+                let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+                amix_filter(&refs)
+            };
+            graph.push(format!(
+                "{source},aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=end={:.3}[a{i}]",
+                clip.duration
+            ));
+            concat_inputs.push_str(&format!("[a{i}]"));
+        }
+    }
+    graph.push(format!(
+        "{}concat=n={}:v=1:a={}[v]{}",
+        concat_inputs,
+        clips.len(),
+        any_audio as u8,
+        if any_audio { "[a]" } else { "" }
+    ));
+
+    let mut cmd = Command::new(&ffmpeg_path);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    for p in paths {
+        cmd.arg("-i").arg(p);
+    }
+    cmd.args(["-filter_complex", &graph.join(";"), "-map", "[v]"]);
+    if any_audio {
+        cmd.args(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]);
+    }
+    let out = cmd
         .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            &list_path.to_string_lossy(),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags",
             "+faststart",
-            &output_path.to_string_lossy(),
         ])
+        .arg(output_path)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Failed running FFmpeg merge: {}", e))?;
 
-    let _ = fs::remove_file(&list_path);
     if !out.status.success() {
         let _ = fs::remove_file(output_path);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2757,3 +3102,6 @@ pub fn merge_video_recordings(paths: &[PathBuf], output_path: &Path) -> Result<u
 
     validate_video_file(output_path)
 }
+
+#[cfg(test)]
+mod tests;

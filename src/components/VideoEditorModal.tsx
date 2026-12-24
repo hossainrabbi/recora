@@ -849,6 +849,28 @@ export const VideoEditorModal: React.FC<Props> = ({
         extraAudioPath,
         extraAudioVolume,
         autoDucking,
+        keepSeparateTracks,
+        videoFadeIn,
+        videoFadeOut,
+        vignette,
+        sharpen,
+        filmGrain,
+        chromaKeyEnabled,
+        chromaKeyColor,
+        chromaKeySim,
+        transitionStyle,
+        overlayImgPath,
+        overlayImgPos,
+        overlayImgScale,
+        gamma,
+        temperature,
+        tint,
+        hueDeg,
+        shadowsWarm,
+        highlightsWarm,
+        lutCubePath,
+        exportCrf,
+        audioTracks: audioTracks.map(({ waveform: _, ...settings }) => settings),
       })
     );
     onNotice("success", "Project draft saved locally.");
@@ -880,6 +902,33 @@ export const VideoEditorModal: React.FC<Props> = ({
       if (typeof d.extraAudioPath === "string") setExtraAudioPath(d.extraAudioPath);
       if (typeof d.extraAudioVolume === "number") setExtraAudioVolume(d.extraAudioVolume);
       if (typeof d.autoDucking === "boolean") setAutoDucking(d.autoDucking);
+      if (typeof d.keepSeparateTracks === "boolean") setKeepSeparateTracks(d.keepSeparateTracks);
+      if (typeof d.videoFadeIn === "number") setVideoFadeIn(d.videoFadeIn);
+      if (typeof d.videoFadeOut === "number") setVideoFadeOut(d.videoFadeOut);
+      if (typeof d.vignette === "boolean") setVignette(d.vignette);
+      if (typeof d.sharpen === "boolean") setSharpen(d.sharpen);
+      if (typeof d.filmGrain === "boolean") setFilmGrain(d.filmGrain);
+      if (typeof d.chromaKeyEnabled === "boolean") setChromaKeyEnabled(d.chromaKeyEnabled);
+      if (typeof d.chromaKeyColor === "string") setChromaKeyColor(d.chromaKeyColor);
+      if (typeof d.chromaKeySim === "number") setChromaKeySim(d.chromaKeySim);
+      if (typeof d.transitionStyle === "string") setTransitionStyle(d.transitionStyle);
+      if (typeof d.overlayImgPath === "string") setOverlayImgPath(d.overlayImgPath);
+      if (typeof d.overlayImgPos === "string") setOverlayImgPos(d.overlayImgPos);
+      if (typeof d.overlayImgScale === "number") setOverlayImgScale(d.overlayImgScale);
+      if (typeof d.gamma === "number") setGamma(d.gamma);
+      if (typeof d.temperature === "number") setTemperature(d.temperature);
+      if (typeof d.tint === "number") setTint(d.tint);
+      if (typeof d.hueDeg === "number") setHueDeg(d.hueDeg);
+      if (typeof d.shadowsWarm === "number") setShadowsWarm(d.shadowsWarm);
+      if (typeof d.highlightsWarm === "number") setHighlightsWarm(d.highlightsWarm);
+      if (typeof d.lutCubePath === "string") setLutCubePath(d.lutCubePath);
+      if (typeof d.exportCrf === "number") setExportCrf(d.exportCrf);
+      if (Array.isArray(d.audioTracks)) {
+        const saved: Partial<AudioTrackState>[] = d.audioTracks;
+        setAudioTracks((tracks) =>
+          tracks.map((t) => ({ ...t, ...saved.find((s) => s.stream_index === t.stream_index) }))
+        );
+      }
       onNotice("success", "Project draft restored!");
     } catch {
       onNotice("error", "Could not read draft data.");

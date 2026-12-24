@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.0] - 2026-12-24
+
+A reliability release: recordings that could be lost no longer are, and Studio Editor exports now match what the editor shows.
+
+### Fixed — recordings
+- **Opening Recora a second time no longer kills the first one.** The running window was never recognized, so the second launch force-closed it, even in the middle of a recording. It now comes to the front instead.
+- **Crash recovery now works.** The working file is readable up to the last two seconds after a crash or power cut (it used to be unreadable), and recovered videos have sound, the right length and the right size.
+- **A failed save keeps your data.** If saving fails (full disk, for example), the captured streams are kept for Recover instead of being deleted, and the error is shown.
+- **Existing videos are never overwritten.** A filename pattern without `{time}` used to replace the previous recording; now you get `name (2).mp4`. Names also use local time instead of UTC.
+- Video is no longer cut short when an audio track is slightly shorter.
+- Quitting while a recording is being saved waits for it to finish, and a quick double start can no longer leave a second recording running unseen.
+- If the encoder stops unexpectedly, the recording ends with a message and everything up to that point is saved.
+- The live preview no longer makes the Recora window flicker in recordings.
+
+### Fixed — Studio Editor and exports
+- **Blur, text and zoom stay on the right moment** after cutting, speeding up, reversing or freezing clips. Privacy blurs could previously slide off what they were hiding.
+- **Cut Silence** cuts picture and sound together; it used to shorten only the sound and lose sync.
+- **Merge** handles clips with different sizes, frame rates and audio, and includes the microphone track.
+- **Zoom** goes to its focus point (it always zoomed to the top left), and every zoom is applied, not just the first.
+- **Auto-ducking** exports work, and lower the music under speech.
+- Text and watermarks may contain `'`, `:`, `%`, `[ ]` and so on, and Bangla, Hindi and other Indic scripts are displayed properly.
+- Sound stays in sync after freeze frames and is reversed with reversed clips. Mixed tracks keep their loudness.
+- Small blur boxes no longer make the export fail. LUT and subtitle files work from any folder.
+- Drafts save every setting, including color, effects and audio.
+
+### Fixed — app
+- **Screenshots are full-resolution PNG** (they were 640 px wide JPEGs).
+- The drawing overlay is transparent instead of covering the screen, and the webcam, drawing and keystroke overlays can be moved and receive events.
+- Muting the microphone from the floating bar no longer resets your volume levels.
+- NVIDIA encoders are detected on cards that reject very small test frames, and a newly installed FFmpeg is found without a restart.
+- Folder and file dialogs handle Bangla and other non-English paths. Voiceover text with curly quotes works.
+- Settings and the video list are written atomically. An unreadable file is kept as `.corrupt`, and videos on an unplugged drive return when it is reconnected.
+
+### Added
+- 20 automated tests, most of which render real clips and check the resulting picture and sound.
+
+---
+
 ## [1.24.0] - 2026-12-24
 
 ### Added

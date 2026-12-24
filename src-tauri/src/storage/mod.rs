@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,7 @@ fn default_ptt_key() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShortcutSettings {
     pub start_stop: String,
     pub pause_resume: String,
@@ -71,7 +73,10 @@ fn default_filename_pattern() -> String {
     "Recora_{date}_{time}".to_string()
 }
 
+// `serde(default)`: a settings file written by an older version keeps every value it has,
+// and only the fields it lacks fall back to their defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub output_directory: String,
     #[serde(default = "default_filename_pattern")]
@@ -215,19 +220,62 @@ pub fn temp_work_dir() -> PathBuf {
     dir
 }
 
+/// Writes through a temporary sibling file and renames it into place, so a crash or power cut
+/// mid-write can never leave a truncated settings or library file behind.
+fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)
+}
+
+/// Keeps an unreadable JSON file as `<name>.corrupt` instead of letting the next save erase it.
+fn preserve_corrupt_file(path: &Path) {
+    let _ = fs::copy(path, path.with_extension("json.corrupt"));
+}
+
+/// Returns `path` unchanged if nothing exists there, otherwise the first free `name (2).ext`,
+/// `name (3).ext`, ... so FFmpeg's `-y` never overwrites one of the user's existing files.
+pub fn unique_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "recording".to_string());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2u32..)
+        .map(|n| path.with_file_name(format!("{} ({}){}", stem, n, ext)))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 pub struct StorageManager {
     settings_path: PathBuf,
     recordings_path: PathBuf,
+    /// Serializes read-modify-write cycles on the library file across command threads.
+    library_lock: Mutex<()>,
 }
 
 impl StorageManager {
     pub fn new() -> Self {
-        let base = app_data_dir();
+        Self::with_base_dir(&app_data_dir())
+    }
+
+    pub fn with_base_dir(base: &Path) -> Self {
         let settings_path = base.join("settings.json");
         let recordings_path = base.join("recordings.json");
         Self {
             settings_path,
             recordings_path,
+            library_lock: Mutex::new(()),
         }
     }
 
@@ -241,6 +289,7 @@ impl StorageManager {
                 let _ = fs::create_dir_all(&settings.output_directory);
                 return settings;
             }
+            preserve_corrupt_file(&self.settings_path);
         }
         let default = AppSettings::default();
         let _ = self.save_settings(&default);
@@ -268,19 +317,30 @@ impl StorageManager {
 
         let json = serde_json::to_string_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-        fs::write(&self.settings_path, json)
+        write_atomic(&self.settings_path, &json)
             .map_err(|e| format!("Failed to write settings file: {}", e))?;
         Ok(())
     }
 
+    /// Library entries that are playable right now, newest first.
     pub fn load_recordings(&self) -> Vec<RecordingItem> {
-        let mut items: Vec<RecordingItem> = if let Ok(content) = fs::read_to_string(&self.recordings_path) {
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            Vec::new()
+        let mut items = self.load_library();
+        items.retain(|item| Path::new(&item.file_path).is_file());
+        items
+    }
+
+    /// Every library entry worth keeping. Entries whose file was deleted are dropped, but entries
+    /// whose whole folder is missing (unplugged USB drive, offline network share) are kept so they
+    /// come back when the drive does.
+    fn load_library(&self) -> Vec<RecordingItem> {
+        let mut items: Vec<RecordingItem> = match fs::read_to_string(&self.recordings_path) {
+            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|_| {
+                preserve_corrupt_file(&self.recordings_path);
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
         };
 
-        // Filter out recordings whose files no longer exist on disk, and refresh file size
         items.retain_mut(|item| {
             let p = Path::new(&item.file_path);
             if let Ok(meta) = fs::metadata(p) {
@@ -291,8 +351,9 @@ impl StorageManager {
                     }
                     return true;
                 }
+                return false;
             }
-            false
+            p.parent().map(|dir| !dir.exists()).unwrap_or(false)
         });
 
         items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -302,13 +363,14 @@ impl StorageManager {
     pub fn save_recordings(&self, items: &[RecordingItem]) -> Result<(), String> {
         let json = serde_json::to_string_pretty(items)
             .map_err(|e| format!("Failed to serialize recordings metadata: {}", e))?;
-        fs::write(&self.recordings_path, json)
+        write_atomic(&self.recordings_path, &json)
             .map_err(|e| format!("Failed to save recordings metadata: {}", e))?;
         Ok(())
     }
 
     pub fn add_recording(&self, item: RecordingItem) -> Result<Vec<RecordingItem>, String> {
-        let mut items = self.load_recordings();
+        let _guard = self.library_lock.lock();
+        let mut items = self.load_library();
         items.retain(|r| r.id != item.id && r.file_path != item.file_path);
         items.insert(0, item);
         self.save_recordings(&items)?;
@@ -317,7 +379,8 @@ impl StorageManager {
 
     pub fn rename_recording(&self, id: &str, new_name: &str) -> Result<RecordingItem, String> {
         let sanitized = sanitize_filename(new_name)?;
-        let mut items = self.load_recordings();
+        let _guard = self.library_lock.lock();
+        let mut items = self.load_library();
         let idx = items
             .iter()
             .position(|r| r.id == id)
@@ -364,7 +427,8 @@ impl StorageManager {
     }
 
     pub fn delete_recording(&self, id: &str) -> Result<(), String> {
-        let mut items = self.load_recordings();
+        let _guard = self.library_lock.lock();
+        let mut items = self.load_library();
         let idx = items
             .iter()
             .position(|r| r.id == id)
@@ -453,4 +517,92 @@ pub fn get_available_disk_space(path: &Path) -> u64 {
         }
     }
     u64::MAX
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_base(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("recora_{}_{}", tag, uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn item(id: &str, path: &Path) -> RecordingItem {
+        RecordingItem {
+            id: id.to_string(),
+            filename: "x.mp4".to_string(),
+            file_path: path.to_string_lossy().to_string(),
+            thumbnail_data_url: None,
+            created_at: Utc::now(),
+            duration_seconds: 1.0,
+            width: 2,
+            height: 2,
+            fps: 30,
+            file_size_bytes: 1,
+            codec: "H.264".to_string(),
+            encoder_used: "libx264".to_string(),
+            container: "MP4".to_string(),
+            audio_mode: "No Audio".to_string(),
+            has_system_audio: false,
+            has_mic_audio: false,
+            has_separate_audio_tracks: false,
+            capture_mode: "Full Display".to_string(),
+            source_name: "Test".to_string(),
+            is_lossless: false,
+        }
+    }
+
+    #[test]
+    fn unique_path_never_returns_an_existing_file() {
+        let dir = temp_base("unique");
+        let p = dir.join("demo.mp4");
+        assert_eq!(unique_path(&p), p);
+        fs::write(&p, b"1").unwrap();
+        assert_eq!(unique_path(&p), dir.join("demo (2).mp4"));
+        fs::write(dir.join("demo (2).mp4"), b"2").unwrap();
+        assert_eq!(unique_path(&p), dir.join("demo (3).mp4"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn older_settings_file_keeps_its_values() {
+        let dir = temp_base("settings");
+        let out = dir.join("out");
+        let json = serde_json::json!({ "output_directory": out, "default_fps": 60 });
+        fs::write(dir.join("settings.json"), json.to_string()).unwrap();
+        let s = StorageManager::with_base_dir(&dir).load_settings();
+        assert_eq!(s.default_fps, 60);
+        assert_eq!(PathBuf::from(s.output_directory), out);
+        assert_eq!(s.audio_bitrate_kbps, 192);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_survives_corruption_and_unplugged_drives() {
+        let dir = temp_base("library");
+        let storage = StorageManager::with_base_dir(&dir);
+        let real = dir.join("real.mp4");
+        fs::write(&real, b"data").unwrap();
+        let unplugged = dir.join("usb").join("clip.mp4");
+
+        storage.add_recording(item("usb", &unplugged)).unwrap();
+        storage.add_recording(item("deleted", &dir.join("deleted.mp4"))).unwrap();
+        storage.add_recording(item("real", &real)).unwrap();
+        let ids = |s: &StorageManager| -> Vec<String> {
+            s.load_recordings().into_iter().map(|r| r.id).collect()
+        };
+        assert_eq!(ids(&storage), ["real"]);
+
+        fs::create_dir_all(dir.join("usb")).unwrap();
+        fs::write(&unplugged, b"data").unwrap();
+        assert_eq!(ids(&storage).len(), 2, "entry returns with its drive");
+
+        fs::write(dir.join("recordings.json"), "{ truncated").unwrap();
+        storage.add_recording(item("real", &real)).unwrap();
+        let backup = fs::read_to_string(dir.join("recordings.json.corrupt")).unwrap();
+        assert_eq!(backup, "{ truncated");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

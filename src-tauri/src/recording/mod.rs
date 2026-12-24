@@ -3,12 +3,12 @@ use crate::capture::{
     capture_screen_rect_gdi, capture_window_frame_by_handle, encode_bgra_preview_jpeg,
     enumerate_monitors, is_window_alive, CaptureError, RegionRect, WgcD3D11Capturer,
 };
-use crate::encoding::{finalize_recording_mux_tracks_ext, RealtimeVideoEncoder};
+use crate::encoding::{finalize_recording_mux_tracks_ext, probe_media, RealtimeVideoEncoder};
 use crate::storage::{
-    get_available_disk_space, temp_work_dir, AudioMode, QualityPreset, RecordingItem,
+    get_available_disk_space, temp_work_dir, unique_path, AudioMode, QualityPreset, RecordingItem,
     RecordingMode, StorageManager, VideoCodec,
 };
-use chrono::Utc;
+use chrono::{Local, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -70,6 +70,8 @@ pub struct RecordingStatus {
     pub has_mic_audio: bool,
     pub system_level: f32,
     pub mic_level: f32,
+    pub system_volume: f32,
+    pub mic_volume: f32,
     pub warning: Option<String>,
 }
 
@@ -90,6 +92,8 @@ impl Default for RecordingStatus {
             has_mic_audio: false,
             system_level: 0.0,
             mic_level: 0.0,
+            system_volume: 1.0,
+            mic_volume: 1.0,
             warning: None,
         }
     }
@@ -116,21 +120,36 @@ struct ActiveSession {
     video_thread: Option<JoinHandle<Result<(), String>>>,
 }
 
+pub const NO_ACTIVE_SESSION: &str = "No active recording session to stop.";
+
 pub struct RecordingCoordinator {
     active: Mutex<Option<ActiveSession>>,
+    starting: AtomicBool,
     finalizing: AtomicBool,
+}
+
+/// Clears a flag when dropped, so every return path (including `?`) releases it.
+struct FlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl RecordingCoordinator {
     pub fn new() -> Self {
         Self {
             active: Mutex::new(None),
+            starting: AtomicBool::new(false),
             finalizing: AtomicBool::new(false),
         }
     }
 
     pub fn is_active(&self) -> bool {
         self.active.lock().is_some()
+            || self.starting.load(Ordering::SeqCst)
+            || self.finalizing.load(Ordering::SeqCst)
     }
 
     pub fn get_status(&self) -> RecordingStatus {
@@ -154,6 +173,12 @@ impl RecordingCoordinator {
             .as_ref()
             .map(|a| a.current_levels())
             .unwrap_or((0.0, 0.0));
+
+        let (sys_vol, mic_vol) = sess
+            .audio_handle
+            .as_ref()
+            .map(|a| a.volumes())
+            .unwrap_or((1.0, 1.0));
 
         let mut warnings = Vec::new();
         if let Some(w) = sess.session_warning.lock().clone() {
@@ -202,6 +227,8 @@ impl RecordingCoordinator {
                 .unwrap_or(false),
             system_level: sys_lvl,
             mic_level: mic_lvl,
+            system_volume: sys_vol,
+            mic_volume: mic_vol,
             warning: if warnings.is_empty() {
                 None
             } else {
@@ -214,7 +241,13 @@ impl RecordingCoordinator {
     }
 
     pub fn start_recording(&self, config: StartRecordingConfig) -> Result<RecordingStatus, String> {
-        if self.active.lock().is_some() || self.finalizing.load(Ordering::Relaxed) {
+        // Opening devices takes up to a few seconds; hold a flag meanwhile so a second click or
+        // hotkey press cannot start a parallel session that nothing would ever stop.
+        if self.starting.swap(true, Ordering::SeqCst) {
+            return Err("A recording session is already starting.".to_string());
+        }
+        let _starting = FlagGuard(&self.starting);
+        if self.active.lock().is_some() || self.finalizing.load(Ordering::SeqCst) {
             return Err("A recording session is already active.".to_string());
         }
 
@@ -250,7 +283,7 @@ impl RecordingCoordinator {
             resolve_capture_target(&config)?;
 
         let session_id = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now();
+        let now = Local::now();
         let date_str = now.format("%Y-%m-%d").to_string();
         let time_str = now.format("%H-%M-%S").to_string();
         let mode_slug = match config.mode {
@@ -286,7 +319,7 @@ impl RecordingCoordinator {
         } else {
             format!("{}.mp4", base_name)
         };
-        let final_output_path = out_dir.join(&final_filename);
+        let final_output_path = unique_path(&out_dir.join(&final_filename));
 
         let work_dir = temp_work_dir();
         let temp_video_path = work_dir.join(format!("rec_{}_video.mp4", session_id));
@@ -376,8 +409,10 @@ impl RecordingCoordinator {
         let codec_owned = codec_str.to_string();
         let preset_owned = preset_str.to_string();
 
+        let auto_on_error = auto_stopped.clone();
+        let warn_on_error = session_warning.clone();
         let video_thread = thread::spawn(move || {
-            run_video_capture_and_encode_loop(
+            let result = run_video_capture_and_encode_loop(
                 init_tx,
                 stop_v,
                 auto_v,
@@ -399,7 +434,16 @@ impl RecordingCoordinator {
                 prefer_hw,
                 &preset_owned,
                 capture_cursor,
-            )
+            );
+            if let Err(e) = &result {
+                // Without this the UI would keep counting while nothing is being recorded.
+                *warn_on_error.lock() = Some(format!(
+                    "Video encoder stopped unexpectedly ({}). Recording was stopped.",
+                    e
+                ));
+                auto_on_error.store(true, Ordering::SeqCst);
+            }
+            result
         });
 
         let (capture_backend, encoder_used, output_width, output_height) = match init_rx
@@ -493,16 +537,16 @@ impl RecordingCoordinator {
     }
 
     pub fn stop_recording(&self, storage: &StorageManager) -> Result<RecordingItem, String> {
-        let mut sess = self
-            .active
-            .lock()
-            .take()
-            .ok_or_else(|| "No active recording session to stop.".to_string())?;
-
-        self.finalizing.store(true, Ordering::SeqCst);
-        let result = self.finalize_session(&mut sess, storage);
-        self.finalizing.store(false, Ordering::SeqCst);
-        result
+        let mut sess = {
+            let mut active = self.active.lock();
+            let sess = active
+                .take()
+                .ok_or_else(|| NO_ACTIVE_SESSION.to_string())?;
+            self.finalizing.store(true, Ordering::SeqCst);
+            sess
+        };
+        let _finalizing = FlagGuard(&self.finalizing);
+        self.finalize_session(&mut sess, storage)
     }
 
     fn finalize_session(
@@ -512,26 +556,17 @@ impl RecordingCoordinator {
     ) -> Result<RecordingItem, String> {
         // Ensure clock is unpaused before stopping threads
         sess.clock.resume();
-        let duration_secs = sess.clock.elapsed_active().as_secs_f64().max(0.2);
+        let mut duration_secs = sess.clock.elapsed_active().as_secs_f64().max(0.2);
 
         sess.stop_flag.store(true, Ordering::SeqCst);
 
-        // Wait for video capture & encoder thread
-        if let Some(vt) = sess.video_thread.take() {
-            match vt.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    let _ = fs::remove_file(&sess.temp_video_path);
-                    for ap in &sess.temp_audio_paths {
-                        let _ = fs::remove_file(ap);
-                    }
-                    return Err(format!("Video encoding failed: {}", e));
-                }
-                Err(_) => {
-                    return Err("Video encoding worker panicked.".to_string());
-                }
-            }
-        }
+        // Wait for video capture & encoder thread. If it failed mid-recording, carry on: everything
+        // up to the failure is on disk and usually still muxes into a playable file.
+        let video_error = sess.video_thread.take().and_then(|vt| match vt.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some("Video encoding worker panicked.".to_string()),
+        });
 
         // Wait for audio capture & mixer thread
         let mut confirmed_sys = false;
@@ -560,13 +595,28 @@ impl RecordingCoordinator {
             sess.config.normalize_audio,
         );
 
-        // Always clean up temporary streams regardless of mux outcome
+        // On failure keep the temporary streams: they are the only copy of the recording, and the
+        // crash-recovery prompt can retry them (e.g. after freeing disk space).
+        let final_size = match mux_result {
+            Ok(size) => size,
+            Err(mux_err) => {
+                let _ = fs::remove_file(&sess.final_output_path);
+                let cause = video_error.unwrap_or(mux_err);
+                return Err(format!(
+                    "Could not save the recording: {}. The captured data was kept and can be restored with Recover.",
+                    cause.trim_end_matches('.')
+                ));
+            }
+        };
         let _ = fs::remove_file(&sess.temp_video_path);
         for ap in &sess.temp_audio_paths {
             let _ = fs::remove_file(ap);
         }
-
-        let final_size = mux_result?;
+        if video_error.is_some() {
+            if let Ok(media) = probe_media(&sess.final_output_path) {
+                duration_secs = media.duration;
+            }
+        }
 
         let filename = sess
             .final_output_path
@@ -628,8 +678,11 @@ impl RecordingCoordinator {
     }
 
     pub fn shutdown_and_save(&self, storage: &StorageManager) {
-        if self.is_active() {
-            let _ = self.stop_recording(storage);
+        let _ = self.stop_recording(storage);
+        // Another thread may be mid-save; exiting now would throw that recording away.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while self.finalizing.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
         }
     }
 }

@@ -148,6 +148,8 @@ export interface RecordingStatus {
   has_mic_audio: boolean;
   system_level: number;
   mic_level: number;
+  system_volume: number;
+  mic_volume: number;
   warning: string | null;
 }
 
