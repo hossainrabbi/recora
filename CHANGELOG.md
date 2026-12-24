@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.22.0] - 2026-12-24
+
+### Added
+- **Smart Zoom Focus Export (`src-tauri/src/encoding/mod.rs`, `src-tauri/src/commands/mod.rs`, `src/components/ExportModal.tsx`)**:
+  - Zoom into any focal point (**Center**, **Top Left**, **Top Right**, **Bottom Left**, **Bottom Right**) at **1.25× – 2.0×** using Lanczos scaling while keeping original dimensions and all separate PC/Mic audio tracks intact.
+- **Offline Auto-Subtitle (`.srt`) Generation (`src-tauri/src/encoding/mod.rs`, `src-tauri/src/commands/mod.rs`, `src/components/ExportModal.tsx`)**:
+  - Automatically detects local `whisper-cli.exe` (whisper.cpp) or `whisper` (OpenAI Whisper CLI), extracts the Microphone track as 16kHz mono WAV, and generates a `.srt` subtitle file right beside the recording.
+
+---
+
 ## [1.21.0] - 2026-12-23
 
 ### Added

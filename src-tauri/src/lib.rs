@@ -62,6 +62,8 @@ pub fn run() {
             commands::trim_recording,
             commands::extract_audio,
             commands::export_gif,
+            commands::export_zoom_focus,
+            commands::generate_subtitles,
             commands::open_recording_file,
             commands::reveal_recording_in_folder,
             commands::open_output_folder,

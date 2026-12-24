@@ -71,6 +71,8 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [quickStatus, setQuickStatus] = useState<string | null>(null);
   const [isQuickBusy, setIsQuickBusy] = useState<boolean>(false);
+  const [zoomFactor, setZoomFactor] = useState<number>(1.5);
+  const [zoomSpot, setZoomSpot] = useState<"center" | "tl" | "tr" | "bl" | "br">("center");
 
   const applyCompressedPreset = (preset: "smaller" | "balanced" | "high") => {
     setCompressedPreset(preset);
@@ -458,6 +460,91 @@ export const ExportView: React.FC<ExportViewProps> = ({
           >
             Export as Animated GIF (720p • 12 FPS)
           </button>
+
+          <div className="pt-2 border-t border-[#242429] space-y-2">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Smart Zoom Focus
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <select
+                value={zoomSpot}
+                onChange={(e) => setZoomSpot(e.target.value as any)}
+                className="control-input px-2 py-1.5 rounded-lg"
+                title="Zoom focal point"
+              >
+                <option value="center">Center</option>
+                <option value="tl">Top Left</option>
+                <option value="tr">Top Right</option>
+                <option value="bl">Bottom Left</option>
+                <option value="br">Bottom Right</option>
+              </select>
+              <select
+                value={zoomFactor}
+                onChange={(e) => setZoomFactor(Number(e.target.value))}
+                className="control-input px-2 py-1.5 rounded-lg"
+                title="Zoom strength"
+              >
+                <option value={1.25}>1.25× Zoom</option>
+                <option value={1.5}>1.5× Zoom</option>
+                <option value={1.75}>1.75× Zoom</option>
+                <option value={2.0}>2.0× Zoom</option>
+              </select>
+            </div>
+            <button
+              disabled={isQuickBusy}
+              onClick={async () => {
+                const coords: Record<string, [number, number]> = {
+                  center: [0.5, 0.5],
+                  tl: [0.1, 0.1],
+                  tr: [0.9, 0.1],
+                  bl: [0.1, 0.9],
+                  br: [0.9, 0.9],
+                };
+                const [fx, fy] = coords[zoomSpot] || [0.5, 0.5];
+                setIsQuickBusy(true);
+                setQuickStatus("Rendering Smart Zoom Focus video...");
+                setErrorMsg(null);
+                try {
+                  const saved = await api.exportZoomFocus(activeRec.id, fx, fy, zoomFactor);
+                  setQuickStatus(`Saved Zoom copy (${formatBytes(saved.file_size_bytes)}): ${saved.filename}`);
+                } catch (e: any) {
+                  setQuickStatus(null);
+                  setErrorMsg(String(e));
+                } finally {
+                  setIsQuickBusy(false);
+                }
+              }}
+              className="w-full btn-ghost px-3 py-2 rounded-lg text-xs font-medium disabled:opacity-40"
+            >
+              Export Smart Zoom ({zoomFactor}×)
+            </button>
+          </div>
+
+          <div className="pt-2 border-t border-[#242429]">
+            <button
+              disabled={isQuickBusy || (!activeRec.has_mic_audio && !activeRec.has_system_audio)}
+              onClick={async () => {
+                const trackIdx = activeRec.has_separate_audio_tracks ? 1 : 0;
+                setIsQuickBusy(true);
+                setQuickStatus("Generating offline subtitles (.srt) with Whisper...");
+                setErrorMsg(null);
+                try {
+                  const [p, sz] = await api.generateSubtitles(activeRec.id, trackIdx);
+                  setQuickStatus(`Saved Subtitles (${formatBytes(sz)}): ${p.split(/[\\/]/).pop()}`);
+                } catch (e: any) {
+                  setQuickStatus(null);
+                  setErrorMsg(String(e));
+                } finally {
+                  setIsQuickBusy(false);
+                }
+              }}
+              className="w-full btn-ghost px-3 py-2 rounded-lg text-xs font-medium disabled:opacity-40"
+              title="Uses local OpenAI Whisper or whisper-cli.exe if installed"
+            >
+              Generate Offline Subtitles (.srt)
+            </button>
+          </div>
+
           {quickStatus && (
             <p className="text-[11px] text-emerald-400 break-all">{quickStatus}</p>
           )}

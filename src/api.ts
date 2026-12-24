@@ -98,6 +98,18 @@ export const api = {
       fps,
       width,
     }),
+  exportZoomFocus: (id: string, focusX: number, focusY: number, zoomFactor: number) =>
+    tauriInvoke<RecordingItem>("export_zoom_focus", {
+      id,
+      focusX,
+      focusY,
+      zoomFactor,
+    }),
+  generateSubtitles: (id: string, trackIndex: number) =>
+    tauriInvoke<[string, number]>("generate_subtitles", {
+      id,
+      trackIndex,
+    }),
   openRecordingFile: (id: string) => tauriInvoke<void>("open_recording_file", { id }),
   revealRecordingInFolder: (id: string) =>
     tauriInvoke<void>("reveal_recording_in_folder", { id }),

@@ -1224,3 +1224,242 @@ pub fn export_recording_gif(
     }
     Ok(meta.len())
 }
+
+/// Applies a smooth center/region Smart Zoom Focus effect to a recording using FFmpeg,
+/// preserving output dimensions and all separate audio tracks.
+pub fn export_zoom_focus_video(
+    source_path: &Path,
+    focus_x_pct: f64,
+    focus_y_pct: f64,
+    zoom_factor: f64,
+    src_width: u32,
+    src_height: u32,
+    output_path: &Path,
+) -> Result<u64, String> {
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for Zoom Focus export.")?;
+    if !source_path.is_file() {
+        return Err(format!("Source file '{}' does not exist.", source_path.display()));
+    }
+
+    let z = zoom_factor.clamp(1.1, 2.5);
+    let fx = focus_x_pct.clamp(0.0, 1.0);
+    let fy = focus_y_pct.clamp(0.0, 1.0);
+    let out_w = (src_width & !1).max(2);
+    let out_h = (src_height & !1).max(2);
+    let scaled_w = (((out_w as f64) * z).round() as u32 & !1).max(out_w);
+    let scaled_h = (((out_h as f64) * z).round() as u32 & !1).max(out_h);
+    let max_x = scaled_w.saturating_sub(out_w);
+    let max_y = scaled_h.saturating_sub(out_h);
+    let crop_x = ((max_x as f64) * fx).round() as u32;
+    let crop_y = ((max_y as f64) * fy).round() as u32;
+
+    let vf = format!(
+        "scale={}:{}:flags=lanczos,crop={}:{}:{}:{}",
+        scaled_w, scaled_h, out_w, out_h, crop_x, crop_y
+    );
+
+    let out = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-vf",
+            &vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            &output_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed running FFmpeg Zoom Focus export: {}", e))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(output_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to export Zoom Focus video: {}", stderr.trim()));
+    }
+
+    validate_video_file(output_path)
+}
+
+/// Locates an offline Whisper CLI binary (`whisper-cli.exe`, `whisper.exe`, or `whisper`) on the system.
+pub fn locate_whisper() -> Option<PathBuf> {
+    let bin_names: &[&str] = if cfg!(windows) {
+        &["whisper-cli.exe", "whisper.exe", "whisper-cpp.exe"]
+    } else {
+        &["whisper-cli", "whisper"]
+    };
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in bin_names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+                let sub = dir.join("whisper").join(name);
+                if sub.is_file() {
+                    return Some(sub);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let wdir = PathBuf::from(local_app_data).join("Recora").join("whisper");
+        for name in bin_names {
+            let p = wdir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    let lookup_cmd = if cfg!(windows) { "where.exe" } else { "which" };
+    for name in ["whisper-cli", "whisper"] {
+        if let Ok(out) = Command::new(lookup_cmd)
+            .arg(name)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                for line in s.lines() {
+                    let p = PathBuf::from(line.trim());
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Generates an offline `.srt` subtitle file from a recording's audio track using a local Whisper CLI.
+pub fn generate_subtitles_srt(
+    source_path: &Path,
+    track_index: usize,
+    output_srt_path: &Path,
+) -> Result<u64, String> {
+    let whisper_path = locate_whisper().ok_or_else(|| {
+        "Local Whisper CLI was not found. Install OpenAI Whisper (`pip install openai-whisper`) or place `whisper-cli.exe` in %LOCALAPPDATA%\\Recora\\whisper to generate offline .srt subtitles.".to_string()
+    })?;
+    let ffmpeg_path = locate_ffmpeg().ok_or("FFmpeg binary not found for subtitle audio prep.")?;
+
+    let temp_wav = crate::storage::temp_work_dir()
+        .join(format!("sub_{}.wav", uuid::Uuid::new_v4()));
+
+    let prep = Command::new(&ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &source_path.to_string_lossy(),
+            "-vn",
+            "-map",
+            &format!("0:a:{}", track_index),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            &temp_wav.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed preparing audio for subtitles: {}", e))?;
+
+    if !prep.status.success() {
+        let _ = fs::remove_file(&temp_wav);
+        let stderr = String::from_utf8_lossy(&prep.stderr);
+        return Err(format!("Could not extract audio track for subtitles: {}", stderr.trim()));
+    }
+
+    let out_dir = output_srt_path
+        .parent()
+        .ok_or("Invalid subtitle output directory.")?;
+    let bin_lower = whisper_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let res = if bin_lower.contains("whisper-cli") || bin_lower.contains("whisper-cpp") {
+        let stem = output_srt_path
+            .with_extension("")
+            .to_string_lossy()
+            .to_string();
+        let mut cmd = Command::new(&whisper_path);
+        cmd.args(["-f", &temp_wav.to_string_lossy(), "-osrt", "-of", &stem]);
+        if let Some(model_dir) = whisper_path.parent() {
+            for m in ["ggml-base.bin", "ggml-small.bin", "ggml-tiny.bin"] {
+                let mp = model_dir.join(m);
+                if mp.is_file() {
+                    cmd.args(["-m", &mp.to_string_lossy()]);
+                    break;
+                }
+            }
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW).output()
+    } else {
+        Command::new(&whisper_path)
+            .args([
+                &temp_wav.to_string_lossy(),
+                "--model",
+                "base",
+                "--output_format",
+                "srt",
+                "--output_dir",
+                &out_dir.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    };
+
+    let produced_from_temp = out_dir.join(
+        temp_wav
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sub")
+            .to_string()
+            + ".srt",
+    );
+    let _ = fs::remove_file(&temp_wav);
+
+    let out = res.map_err(|e| format!("Failed running Whisper CLI: {}", e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Whisper transcription failed: {}", stderr.trim()));
+    }
+
+    if produced_from_temp.is_file() && produced_from_temp != output_srt_path {
+        let _ = fs::rename(&produced_from_temp, output_srt_path);
+    }
+
+    let meta = fs::metadata(output_srt_path)
+        .map_err(|e| format!("Subtitle .srt file was not generated: {}", e))?;
+    Ok(meta.len())
+}
