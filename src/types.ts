@@ -282,7 +282,7 @@ export const UI_LABELS: Record<
   },
 };
 
-export const APP_VERSION = "1.24.0";
+export const APP_VERSION = "2.0.0";
 
 export function isNewerVersion(latestTag: string, currentVersion: string): boolean {
   const clean = (v: string) =>
